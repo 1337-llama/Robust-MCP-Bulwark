@@ -2,61 +2,82 @@ package registry
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
 // Verifies: FR-021, FR-033 (AC-9 to AC-14: the decision table is total and matches plan.md)
 func TestDecideTotal(t *testing.T) {
-	approved := &Pin{Fingerprint: "a", Status: "approved"}
-	accepted := &Pin{Fingerprint: "a", Status: "approved", FindingsAtApproval: []Finding{{"text.imperative", "r", "/description"}}}
-	high := []Finding{{"text.imperative", "r", "/description"}}
-	states := map[string]Item{
+	f := Finding{"text.imperative", "r", "/description"}
+	pins := map[string]Item{ // pin state -> item; expected cells per plan.md's table
 		"missing":          {Fingerprint: "a"},
 		"pending":          {Pin: &Pin{Fingerprint: "a", Status: "pending"}, Fingerprint: "a"},
-		"approved":         {Pin: approved, Fingerprint: "a"},
-		"changed":          {Pin: approved, Fingerprint: "b"},
-		"command changed":  {Pin: approved, Fingerprint: "a", CommandChanged: true},
+		"approved":         {Pin: &Pin{Fingerprint: "a", Status: "approved"}, Fingerprint: "a"},
+		"changed":          {Pin: &Pin{Fingerprint: "a", Status: "approved"}, Fingerprint: "b"},
+		"command changed":  {Pin: &Pin{Fingerprint: "a", Status: "approved"}, Fingerprint: "a", CommandChanged: true},
 		"rejected":         {Pin: &Pin{Fingerprint: "a", Status: "rejected"}, Fingerprint: "a"},
 		"rejected+changed": {Pin: &Pin{Fingerprint: "a", Status: "rejected"}, Fingerprint: "b"},
-		"duplicate":        {Pin: approved, Fingerprint: "a", Duplicate: true},
-		"high finding":     {Pin: approved, Fingerprint: "a", High: high},
-		"accepted finding": {Pin: accepted, Fingerprint: "a", High: high},
+		"duplicate":        {Pin: &Pin{Fingerprint: "a", Status: "approved"}, Fingerprint: "a", Duplicate: true},
 	}
-	want := map[string]map[string]string{ // mode -> state -> "visible pin finding controls"
-		"learn": {"missing": "v P pin.unapproved -", "pending": "v P pin.unapproved -", "approved": "v - - -", "changed": "v P pin.changed -",
-			"command changed": "v P pin.changed -", "rejected": "v - pin.rejected -", "rejected+changed": "v - pin.rejected -",
-			"duplicate": "v - pin.duplicate_name -", "high finding": "v - - -", "accepted finding": "v - - -"},
+	base := map[string]map[string]string{ // mode -> pin state -> "visible pin finding control"
+		"learn": {"missing": "v P - -", "pending": "v P - -", "approved": "v - - -", "changed": "v P - -", "command changed": "v P - -",
+			"rejected": "v - pin.rejected -", "rejected+changed": "v - pin.rejected -", "duplicate": "v - pin.duplicate_name -"},
 		"warn": {"missing": "v - pin.unapproved pin:unapproved", "pending": "v - pin.unapproved pin:unapproved", "approved": "v - - -",
 			"changed": "v - pin.changed pin:changed", "command changed": "v - pin.changed pin:changed", "rejected": "v - pin.rejected pin:unapproved",
-			"rejected+changed": "v - pin.rejected pin:unapproved", "duplicate": "v - pin.duplicate_name pin:duplicate_name",
-			"high finding": "v - - analyzer:text.imperative/r", "accepted finding": "v - - -"},
+			"rejected+changed": "v - pin.rejected pin:unapproved", "duplicate": "v - pin.duplicate_name pin:duplicate_name"},
 		"enforce": {"missing": "h - pin.unapproved pin:unapproved", "pending": "h - pin.unapproved pin:unapproved", "approved": "v - - -",
 			"changed": "h - pin.changed pin:changed", "command changed": "h - pin.changed pin:changed", "rejected": "h - pin.rejected pin:unapproved",
-			"rejected+changed": "h - pin.rejected pin:unapproved", "duplicate": "h - pin.duplicate_name pin:duplicate_name",
-			"high finding": "h - - analyzer:text.imperative/r", "accepted finding": "v - - -"},
+			"rejected+changed": "h - pin.rejected pin:unapproved", "duplicate": "h - pin.duplicate_name pin:duplicate_name"},
 	}
-	for mode, rows := range want {
-		if len(rows) != len(states) {
-			t.Fatalf("%s: table covers %d of %d states", mode, len(rows), len(states))
+	cells := 0
+	for mode, rows := range base {
+		if len(rows) != len(pins) {
+			t.Fatalf("%s: table covers %d of %d pin states", mode, len(rows), len(pins))
 		}
-		for name, it := range states {
-			d := Decide(mode, it)
-			got := map[bool]string{true: "v", false: "h"}[d.Visible] + " " + map[bool]string{true: "P", false: "-"}[d.Pin] + " " + orDash(d.Findings) + " " + orDash(d.Controls)
-			if got != rows[name] {
-				t.Errorf("%s/%s: got %q want %q", mode, name, got, rows[name])
+		for state, it := range pins {
+			for _, high := range []string{"none", "accepted", "unaccepted"} {
+				it := it
+				if it.Pin != nil {
+					p := *it.Pin
+					it.Pin = &p
+				}
+				if high != "none" {
+					it.High = []Finding{f}
+					if high == "accepted" && it.Pin != nil {
+						it.Pin.FindingsAtApproval = []Finding{f}
+					}
+				}
+				want := strings.Fields(rows[state])
+				if high == "unaccepted" || (high == "accepted" && it.Pin == nil) { // nothing accepted on a missing pin
+					switch mode {
+					case "warn":
+						want[3] = strings.TrimPrefix(want[3]+",analyzer:text.imperative/r", "-,")
+					case "enforce":
+						want[0], want[3] = "h", strings.TrimPrefix(want[3]+",analyzer:text.imperative/r", "-,")
+					}
+				}
+				d := Decide(mode, it)
+				got := []string{map[bool]string{true: "v", false: "h"}[d.Visible], map[bool]string{true: "P", false: "-"}[d.Pin], list(d.Findings), list(d.Controls)}
+				if !slices.Equal(got, want) {
+					t.Errorf("%s/%s/high=%s: got %v want %v", mode, state, high, got, want)
+				}
+				cells++
 			}
 		}
 	}
-	if Decide("bogus", states["missing"]).Visible {
+	if cells != 3*8*3 {
+		t.Fatalf("%d cells", cells)
+	}
+	if Decide("bogus", pins["missing"]).Visible {
 		t.Error("an unknown mode must fail closed")
 	}
 }
 
-func orDash(s []string) string {
+func list(s []string) string {
 	if len(s) == 0 {
 		return "-"
 	}
-	return slices.Concat(s)[0] + map[bool]string{true: "", false: "+"}[len(s) == 1]
+	return strings.Join(s, ",")
 }
 
 // Verifies: FR-021 (AC-1a: duplicate names within and across pages)

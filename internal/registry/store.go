@@ -116,7 +116,5 @@ func Approve(f *File, name string, fingerprint string, snapshot any, findings []
 	}
 	p.Fingerprint, p.Snapshot, p.Status = fingerprint, snapshot, "approved"
 	p.ApprovedAt = now.UTC().Format(time.RFC3339)
-	if findings != nil {
-		p.FindingsAtApproval = findings
-	}
+	p.FindingsAtApproval = append([]Finding{}, findings...) // always replaced: nil means none accepted
 }

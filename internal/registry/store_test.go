@@ -55,3 +55,13 @@ func TestStore(t *testing.T) {
 		t.Error("unknown schema_version accepted")
 	}
 }
+
+// Verifies: FR-021 (AC-14: re-approval replaces findings_at_approval; nil means none accepted)
+func TestApproveReplacesFindings(t *testing.T) {
+	f := &File{Tools: map[string]*Pin{}}
+	Approve(f, "t", "sha256:a", nil, []Finding{{"a", "r", "/description"}}, time.Unix(0, 0))
+	Approve(f, "t", "sha256:b", nil, nil, time.Unix(0, 0))
+	if got := f.Tools["t"].FindingsAtApproval; got == nil || len(got) != 0 {
+		t.Errorf("got %v, want an empty list", got)
+	}
+}

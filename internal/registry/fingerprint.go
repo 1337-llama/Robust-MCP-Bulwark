@@ -58,7 +58,7 @@ func without(v *jsonrpc.Value, pointer string) *jsonrpc.Value {
 	if pointer == "" || pointer[0] != '/' || v == nil {
 		return v
 	}
-	head, rest, _ := strings.Cut(pointer[1:], "/")
+	head, rest, more := strings.Cut(pointer[1:], "/")
 	head = strings.NewReplacer("~1", "/", "~0", "~").Replace(head)
 	out := *v
 	switch v.Kind {
@@ -68,17 +68,17 @@ func without(v *jsonrpc.Value, pointer string) *jsonrpc.Value {
 			switch {
 			case m.Name != head:
 				out.Members = append(out.Members, m)
-			case rest != "" || strings.HasSuffix(pointer, "/"):
+			case more:
 				out.Members = append(out.Members, jsonrpc.Member{Name: m.Name, Value: without(m.Value, "/"+rest)})
 			}
 		}
 	case jsonrpc.Array:
 		i, err := strconv.Atoi(head)
-		if err != nil || i < 0 || i >= len(v.Elems) {
+		if err != nil || strconv.Itoa(i) != head || i < 0 || i >= len(v.Elems) { // RFC 6901: no sign, no leading zeros
 			return v
 		}
 		out.Elems = append([]*jsonrpc.Value(nil), v.Elems[:i]...)
-		if rest != "" {
+		if more {
 			out.Elems = append(out.Elems, without(v.Elems[i], "/"+rest))
 		}
 		out.Elems = append(out.Elems, v.Elems[i+1:]...)

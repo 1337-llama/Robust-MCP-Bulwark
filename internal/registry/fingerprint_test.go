@@ -104,3 +104,21 @@ func TestMetadataFingerprint(t *testing.T) {
 		t.Error("unknown _meta keys count")
 	}
 }
+
+// Verifies: FR-021 (AC-1: exclude_fields are RFC 6901 JSON Pointers)
+func TestWithoutPointer(t *testing.T) {
+	doc := `{"a":{"":1,"b/c":2,"d~e":3},"arr":[10,{"x":1,"y":2},30]}`
+	for _, c := range []struct{ ptr, want string }{
+		{"/a/", `{"a":{"b/c":2,"d~e":3},"arr":[10,{"x":1,"y":2},30]}`},
+		{"/a/b~1c", `{"a":{"":1,"d~e":3},"arr":[10,{"x":1,"y":2},30]}`},
+		{"/a/d~0e", `{"a":{"":1,"b/c":2},"arr":[10,{"x":1,"y":2},30]}`},
+		{"/arr/0", `{"a":{"":1,"b/c":2,"d~e":3},"arr":[{"x":1,"y":2},30]}`},
+		{"/arr/1/y", `{"a":{"":1,"b/c":2,"d~e":3},"arr":[10,{"x":1},30]}`},
+		{"/arr/01", doc}, {"/arr/+1", doc}, {"/arr/-1", doc}, {"/arr/3", doc},
+		{"/missing/path", doc}, {"/a/b~1c/deeper", doc}, {"nolead", doc},
+	} {
+		if got := string(jsonrpc.Serialize(without(val(t, doc), c.ptr))); got != c.want {
+			t.Errorf("%q: got %s want %s", c.ptr, got, c.want)
+		}
+	}
+}

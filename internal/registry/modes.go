@@ -60,8 +60,10 @@ func Decide(mode string, it Item) Decision {
 		d.Findings = []string{finding}
 	}
 	switch mode {
-	case "learn": // approves new and changed items; never a rejected or duplicate one
-		d.Pin = finding == "pin.unapproved" || finding == "pin.changed"
+	case "learn": // approves new and changed items (the caller records pin_event); never a rejected or duplicate one
+		if d.Pin = finding == "pin.unapproved" || finding == "pin.changed"; d.Pin {
+			d.Findings = nil
+		}
 	case "warn":
 		if control != "" {
 			d.Controls = []string{control}
