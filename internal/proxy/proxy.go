@@ -300,6 +300,7 @@ func (p *Proxy) fromClient(line []byte) {
 		}
 	}
 	p.sessMu.Lock()
+	p.sess.Method = m.Method
 	res := p.o.Chain.Run(context.Background(), m, pipeline.ClientToServer, &p.sess)
 	p.sessMu.Unlock()
 	ok := p.record("call_decision", m, "c2s", &res, errString(res.Err))
@@ -418,9 +419,17 @@ func (p *Proxy) fromServer(line []byte) {
 		}
 	}
 	p.sessMu.Lock()
+	p.sess.Method = m.Method
+	if m.Kind == jsonrpc.Response {
+		p.sess.Method, _ = p.clientMethod(key(m.ID))
+	}
 	res := p.o.Chain.Run(context.Background(), m, pipeline.ServerToClient, &p.sess)
+	event := map[string]string{"tools/list": "tools_list", "initialize": "metadata", "server/discover": "metadata"}[p.sess.Method]
 	p.sessMu.Unlock()
-	ok := p.record("call_decision", m, "s2c", &res, errString(res.Err))
+	if event == "" || m.Kind != jsonrpc.Response {
+		event = "call_decision"
+	}
+	ok := p.record(event, m, "s2c", &res, errString(res.Err))
 	if m.Kind == jsonrpc.Response {
 		p.takeClientReq(key(m.ID))
 	}
