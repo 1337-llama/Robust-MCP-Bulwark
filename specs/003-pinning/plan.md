@@ -45,7 +45,7 @@ func Decide(mode Mode, pin *ToolPin, currentFP string, highFinding bool) (Verdic
 | approved, unchanged | visible | visible | visible |
 | approved, changed | re-pin `approved`, visible, `pin_event` | visible; `pin.changed` / `pin:changed` | **hidden**; `pin.changed` / `pin:changed` |
 | rejected (changed or not) | **stays rejected**; visible; `pin.rejected` audited | visible; `pin.rejected` / `pin:unapproved` | **hidden**; `pin.rejected` / `pin:unapproved` |
-| duplicate name in listing | not pinned; `pin.duplicate_name` | visible; `pin.duplicate_name` / `pin:duplicate_name` | **all copies hidden**; `pin:duplicate_name` |
+| duplicate name in listing | not pinned; `pin.duplicate_name` | visible; `pin.duplicate_name` / `pin:duplicate_name` | **hidden** from the page with the repeat onward (AC-1a); `pin:duplicate_name` |
 | any visible state + high finding not in `findings_at_approval` | unchanged | visible; analyzer's control | **hidden**; analyzer's control |
 
 The same table applies to metadata, with "hidden" meaning "reduced" (AC-13). Duplicate names don't apply to metadata.

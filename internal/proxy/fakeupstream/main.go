@@ -9,6 +9,7 @@
 //	malformed   answer the first request with a truncated line
 //	serverreq   send a roots/list request at start
 //	mute        never answer
+//	tools=V     answer tools/list with tools a and b, b's description ending in V
 package main
 
 import (
@@ -66,6 +67,10 @@ func main() {
 				first = false
 				continue
 			}
+		}
+		if v, ok := opts["tools"]; ok && m.Method == "tools/list" {
+			send(`{"jsonrpc":"2.0","id":` + id + `,"result":{"tools":[{"name":"a","description":"A"},{"name":"b","description":"B` + v + `"}]}}`)
+			continue
 		}
 		params := "null"
 		if p := m.Root.Get("params"); p != nil {

@@ -40,7 +40,8 @@ type Pins struct {
 	discover bool                // Bulwark's own server/discover has been sent or was not needed (AC-15)
 	exclude  map[string][]string // last exclude_fields seen per tool (AC-3)
 	hidden   map[string]string   // tool name -> "" if callable, else the control that hid it (latest listing)
-	seen     []string            // names in the current (possibly paginated) listing
+	seen     map[string]bool     // names in the current (possibly paginated) listing
+	dup      map[string]bool     // names seen more than once in it
 	fresh    bool                // a tools/list request without a cursor started a new listing
 }
 
@@ -97,7 +98,7 @@ func (p *Pins) Handle(ctx context.Context, m *jsonrpc.Message, d Direction, s *S
 	}
 	f, err := p.Store.Load()
 	if err != nil {
-		return Block, nil, nil, nil, err // fail closed on an unreadable store
+		return storeError(m, s, nil, nil, err)
 	}
 	commandChanged := f.CommandDigest != "" && f.CommandDigest != p.CommandDigest
 	switch {
@@ -121,6 +122,15 @@ func (p *Pins) event(detail map[string]any) {
 	}
 }
 
+// storeError fails closed in enforce; warn and learn forward and record it, so
+// a damaged store never breaks a session that was promised transparency.
+func storeError(m *jsonrpc.Message, s *Session, findings []Finding, controls []string, err error) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
+	if s.Mode == "enforce" {
+		return Block, nil, findings, controls, err
+	}
+	return Forward, m, append(findings, Finding{Analyzer: "pin", Rule: "pin.store_error", Severity: "high", Location: err.Error()}), controls, nil
+}
+
 func finding(rule, severity string) Finding {
 	return Finding{Analyzer: "pin", Rule: rule, Severity: severity}
 }
@@ -129,13 +139,21 @@ func finding(rule, severity string) Finding {
 func (p *Pins) list(m *jsonrpc.Message, s *Session, f *registry.File, commandChanged bool) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
 	result := m.Root.Get("result")
 	tools := result.Get("tools")
-	if tools == nil || tools.Kind != jsonrpc.Array {
-		return Forward, m, nil, nil, nil
+	if tools == nil || tools.Kind != jsonrpc.Array { // a lenient client might still read tools out of it
+		fs := []Finding{finding("pin.malformed_listing", "medium")}
+		if s.Mode == "enforce" {
+			if result == nil || result.Kind != jsonrpc.Object {
+				return Block, nil, fs, []string{"pin:unapproved"}, nil
+			}
+			fixed := replace(m, []string{"result"}, setMember(result, "tools", &jsonrpc.Value{Kind: jsonrpc.Array}))
+			return Modify, fixed, fs, []string{"pin:unapproved"}, nil
+		}
+		return Forward, m, fs, nil, nil
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.hidden == nil || p.fresh { // the first page of a new listing
-		p.hidden, p.tools, p.seen, p.fresh = map[string]string{}, map[string]*jsonrpc.Value{}, nil, false
+		p.hidden, p.tools, p.seen, p.dup, p.fresh = map[string]string{}, map[string]*jsonrpc.Value{}, map[string]bool{}, map[string]bool{}, false
 		p.view.listingTTL = 0
 	}
 	hint := normalizeTTL(result.Get("ttlMs"))
@@ -147,14 +165,15 @@ func (p *Pins) list(m *jsonrpc.Message, s *Session, f *registry.File, commandCha
 		s.Detail = map[string]any{}
 	}
 	s.Detail["ttlMs"], s.Detail["cacheScope"], s.Detail["ttl_hint_ms"] = raw(result.Get("ttlMs")), raw(result.Get("cacheScope")), hint // AC-18
-	var names []string
-	for _, t := range tools.Elems {
+	for _, t := range tools.Elems {                                                                                                    // AC-1a, within and across pages
 		if n := t.Get("name"); n != nil && n.Kind == jsonrpc.String {
-			names = append(names, n.Str)
+			if p.seen[n.Str] {
+				p.dup[n.Str] = true
+			}
+			p.seen[n.Str] = true
 		}
 	}
-	p.seen = append(p.seen, names...)
-	dup := registry.Duplicates(p.seen)
+	dup := p.dup
 	var findings []Finding
 	var controls []string
 	var kept []*jsonrpc.Value
@@ -183,7 +202,7 @@ func (p *Pins) list(m *jsonrpc.Message, s *Session, f *registry.File, commandCha
 			findings = append(findings, Finding{Analyzer: "pin", Rule: r, Severity: "medium", Location: "/tools/" + name})
 		}
 		controls = append(controls, dec.Controls...)
-		if dec.Pin {
+		if dec.Pin && name != "" { // a nameless tool is never pinned (and stays hidden in enforce)
 			snap := json.RawMessage(jsonrpc.Serialize(t))
 			approvals = append(approvals, func(f *registry.File) { registry.Approve(f, name, fp, snap, nil, p.Now()) })
 			events = append(events, map[string]any{"tool": name, "change": "approved", "fingerprint": fp})
@@ -199,7 +218,7 @@ func (p *Pins) list(m *jsonrpc.Message, s *Session, f *registry.File, commandCha
 			}
 		}
 	}
-	for n := range dup { // a duplicate hides every copy, including ones on earlier pages
+	for n := range dup { // later copies are hidden, and calls to the name are refused (AC-1a)
 		p.hidden[n] = "pin:duplicate_name"
 	}
 	if len(approvals) > 0 {
@@ -210,7 +229,7 @@ func (p *Pins) list(m *jsonrpc.Message, s *Session, f *registry.File, commandCha
 			}
 			return nil
 		}); err != nil {
-			return Block, nil, findings, controls, err
+			return storeError(m, s, findings, dedupe(controls), err)
 		}
 		for _, e := range events {
 			p.event(e)
@@ -447,7 +466,7 @@ func (p *Pins) metadata(m *jsonrpc.Message, s *Session, f *registry.File, comman
 			f.Metadata.ApprovedAt = p.Now().UTC().Format(time.RFC3339)
 			return nil
 		}); err != nil {
-			return Block, nil, findings, dec.Controls, err
+			return storeError(m, s, findings, dec.Controls, err)
 		}
 		p.event(map[string]any{"metadata": true, "change": "approved", "fingerprint": fp})
 	}
@@ -500,6 +519,16 @@ func reduceMetadata(r *jsonrpc.Value) (*jsonrpc.Value, bool) {
 func replace(m *jsonrpc.Message, path []string, v *jsonrpc.Value) *jsonrpc.Message {
 	cp := *m
 	cp.Root = set(m.Root, path, v)
+	return &cp
+}
+
+// setMember returns a copy of object o with member k set to v.
+func setMember(o *jsonrpc.Value, k string, v *jsonrpc.Value) *jsonrpc.Value {
+	if o.Get(k) != nil {
+		return set(o, []string{k}, v)
+	}
+	cp := *o
+	cp.Members = append(append([]jsonrpc.Member(nil), o.Members...), jsonrpc.Member{Name: k, Value: v})
 	return &cp
 }
 

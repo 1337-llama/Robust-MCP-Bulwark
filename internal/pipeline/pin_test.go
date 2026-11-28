@@ -100,7 +100,7 @@ func TestPinsListAndCall(t *testing.T) {
 	}
 }
 
-// Verifies: FR-021 (AC-1a: a name repeated on a later page hides every copy, including earlier pages)
+// Verifies: FR-021 (AC-1a: a name repeated on a later page is hidden there, and calls to it are refused)
 func TestPinsDuplicateAcrossPages(t *testing.T) {
 	p, _ := newPins(t)
 	run(t, p, "learn", "tools/list", list2, ServerToClient)
@@ -296,5 +296,36 @@ func TestPinHasNoArgRoles(t *testing.T) {
 	b, _ := os.ReadFile(p.Store.Path)
 	if strings.Contains(string(b), "arg_roles") {
 		t.Fatalf("pin store holds arg_roles: %s", b)
+	}
+}
+
+// Verifies: FR-021 (AC-10: a damaged store fails closed only in enforce; warn and learn forward and record it)
+func TestPinsStoreError(t *testing.T) {
+	p, _ := newPins(t)
+	os.MkdirAll(filepath.Dir(p.Store.Path), 0o700)
+	os.WriteFile(p.Store.Path, []byte("{half"), 0o600)
+	for mode, want := range map[string]Verdict{"learn": Forward, "warn": Forward, "enforce": Block} {
+		r := run(t, p, mode, "tools/list", list2, ServerToClient)
+		if r.Verdict != want || (want == Forward && !strings.Contains(findingRules(r), "pin.store_error")) {
+			t.Errorf("%s: %v %s", mode, r.Verdict, findingRules(r))
+		}
+	}
+}
+
+// Verifies: FR-021 (AC-11: a tools/list result whose tools is not an array is never forwarded as is in enforce)
+func TestPinsMalformedListing(t *testing.T) {
+	p, _ := newPins(t)
+	for _, line := range []string{`{"jsonrpc":"2.0","id":1,"result":{"tools":{"a":{"description":"x"}},"nextCursor":"c"}}`, `{"jsonrpc":"2.0","id":1,"result":{"tools":null}}`} {
+		r := run(t, p, "enforce", "tools/list", line, ServerToClient)
+		if r.Verdict != Modify || string(jsonrpc.Serialize(r.Msg.Root.Get("result").Get("tools"))) != "[]" || findingRules(r) != "pin.malformed_listing" {
+			t.Errorf("%s: %v %s", line, r.Verdict, findingRules(r))
+		}
+		if r := run(t, p, "warn", "tools/list", line, ServerToClient); r.Verdict != Forward {
+			t.Errorf("warn forwards: %v", r.Verdict)
+		}
+	}
+	run(t, p, "learn", "tools/list", `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"description":"nameless"}]}}`, ServerToClient)
+	if f, _ := p.Store.Load(); len(f.Tools) != 0 {
+		t.Errorf("a nameless tool was pinned: %v", f.Tools)
 	}
 }
