@@ -1,0 +1,67 @@
+package registry
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+)
+
+// Verifies: FR-021 (AC-6: format round trip, atomic save, mode 0600, no lost updates with concurrent writers)
+func TestStore(t *testing.T) {
+	s := Store{Path: filepath.Join(t.TempDir(), "pins", "fs.json")}
+	f, err := s.Load()
+	if err != nil || len(f.Tools) != 0 {
+		t.Fatalf("empty store: %v %v", f, err)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			err := s.Update(func(f *File) error {
+				f.ServerID = "fs"
+				Approve(f, fmt.Sprintf("tool_%d", i), "sha256:x", map[string]any{"name": i}, nil, time.Unix(0, 0))
+				return nil
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	f, err = s.Load()
+	if err != nil || len(f.Tools) != 8 || f.SchemaVersion != 1 || f.Tools["tool_3"].Status != "approved" {
+		t.Fatalf("lost updates: %d tools, %v", len(f.Tools), err)
+	}
+	if fi, _ := os.Stat(s.Path); fi.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v", fi.Mode().Perm())
+	}
+	id1, _ := s.Identity()
+	s.Update(func(f *File) error { f.CommandDigest = "sha256:y"; return nil })
+	if id2, _ := s.Identity(); id1 == id2 {
+		t.Error("identity must change when the store is rewritten")
+	}
+	// A failing update leaves the store untouched (crash simulation: no partial file).
+	before, _ := os.ReadFile(s.Path)
+	s.Update(func(f *File) error { f.Tools = nil; return fmt.Errorf("crash") })
+	if after, _ := os.ReadFile(s.Path); string(after) != string(before) {
+		t.Error("a failed update changed the store")
+	}
+	os.WriteFile(s.Path, []byte(`{"schema_version":2}`), 0o600)
+	if _, err := s.Load(); err == nil {
+		t.Error("unknown schema_version accepted")
+	}
+}
+
+// Verifies: FR-021 (AC-14: re-approval replaces findings_at_approval; nil means none accepted)
+func TestApproveReplacesFindings(t *testing.T) {
+	f := &File{Tools: map[string]*Pin{}}
+	Approve(f, "t", "sha256:a", nil, []Finding{{"a", "r", "/description"}}, time.Unix(0, 0))
+	Approve(f, "t", "sha256:b", nil, nil, time.Unix(0, 0))
+	if got := f.Tools["t"].FindingsAtApproval; got == nil || len(got) != 0 {
+		t.Errorf("got %v, want an empty list", got)
+	}
+}
