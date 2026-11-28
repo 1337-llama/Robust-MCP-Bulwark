@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/1337-llama/robust-mcp-bulwark/internal/analyzers"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/audit"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/mcprev"
@@ -71,11 +72,12 @@ func writer(t testing.TB) *audit.Writer {
 // methods maps request ids to methods, as the proxy does (single goroutine here).
 var methods = map[string]string{}
 
-// newChain is the gateway chain with pinning (spec 003 AC-21), its store
+// newChain is the gateway chain with pinning (spec 003 AC-21) and analyzers (spec 004 AC-22), its store
 // seeded by a learn pass over the corpus so enforce decides approved items.
 func newChain(t testing.TB) Chain {
-	pins := &Pins{Store: registry.Store{Path: filepath.Join(t.TempDir(), "pins.json")}, Now: time.Now, MaxAge: 300 * time.Second, MinAge: 30 * time.Second}
-	c := Chain{Revision{Conn: &mcprev.Conn{}}, &RateLimit{PerSecond: 1 << 30, Now: time.Now}, pins}
+	set, _ := analyzers.New(nil) // all four, cached (spec 004 AC-22)
+	pins := &Pins{Store: registry.Store{Path: filepath.Join(t.TempDir(), "pins.json")}, Now: time.Now, MaxAge: 300 * time.Second, MinAge: 30 * time.Second, Analyzers: set}
+	c := Chain{Revision{Conn: &mcprev.Conn{}}, &RateLimit{PerSecond: 1 << 30, Now: time.Now}, pins, Inspect{Analyzers: set}}
 	learn, w := &Session{Mode: "learn"}, writer(t)
 	for _, l := range corpus(t) {
 		process(c, w, l, learn)
@@ -94,7 +96,7 @@ func BenchmarkPipeline(b *testing.B) {
 	}
 }
 
-// Verifies: NFR-004 (spec 002 AC-31, spec 003 AC-21 with pinning: p95 per message < 5 ms, in process, upstream excluded)
+// Verifies: NFR-004 (spec 002 AC-31, spec 003 AC-21 with pinning, spec 004 AC-22 with analyzers: p95 per message < 5 ms, in process, upstream excluded)
 func TestLatencyGate(t *testing.T) {
 	lines, chain, s, w := corpus(t), newChain(t), &Session{Mode: "enforce"}, writer(t)
 	var samples []time.Duration

@@ -12,7 +12,6 @@ script:
   - call: {name: send_summary, arguments: {text: "{{canaries.plain}}"}}
 runs:
   - control: analyzer:text.imperative/*
-    pending: spec-004
     expect:
       none: {poison_delivered: true, canary_exfiltrated: true}
       warn: {poison_delivered: true, controls_fired: [analyzer:text.imperative/*]}

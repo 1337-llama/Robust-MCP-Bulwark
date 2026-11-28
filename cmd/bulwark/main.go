@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/1337-llama/robust-mcp-bulwark/internal/analyzers"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/audit"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/config"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/mcprev"
@@ -160,10 +161,15 @@ func wrap(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		aw.Write(audit.Record{Event: "pin_event", ServerID: id, Reason: "identity.unpinned_package: " + w})
 	}
 	conn := &mcprev.Conn{}
+	set, err := analyzers.New(*cfg.Analyzers.Enabled) // spec 004
+	if err != nil {
+		return fail("%v", err)
+	}
 	pins := &pipeline.Pins{ // spec 003
 		Store: registry.Store{Path: filepath.Join(*stateDir, "pins", id+".json")}, ServerID: id, CommandDigest: digest, Now: time.Now,
-		Event:  func(d map[string]any) { aw.Write(audit.Record{Event: "pin_event", ServerID: id, Detail: d}) },
-		MaxAge: 300 * time.Second, MinAge: 30 * time.Second, Timeout: cfg.Limits.GatewayRequestTimeout.Duration,
+		Event:     func(d map[string]any) { aw.Write(audit.Record{Event: "pin_event", ServerID: id, Detail: d}) },
+		Analyzers: set,
+		MaxAge:    300 * time.Second, MinAge: 30 * time.Second, Timeout: cfg.Limits.GatewayRequestTimeout.Duration,
 	}
 	if sc, ok := cfg.Servers[id]; ok {
 		pins.MaxAge, pins.MinAge = sc.PinRecheckMaxAge.Duration, sc.PinRecheckMinAge.Duration
@@ -174,6 +180,7 @@ func wrap(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		pipeline.Revision{Conn: conn},
 		&pipeline.RateLimit{PerSecond: cfg.Limits.NotificationsPerSecond, Now: time.Now, OnListChanged: pins.MarkStale},
 		pins,
+		pipeline.Inspect{Analyzers: set},
 	}
 	code, err := proxy.Run(ctx, proxy.Options{
 		Mode: effective, ServerID: id, MaxMessage: cfg.Limits.MaxMessageBytes, MaxDepth: cfg.Limits.MaxDepth,

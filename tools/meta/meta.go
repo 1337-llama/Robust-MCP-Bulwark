@@ -25,6 +25,18 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "frozen" {
+		b, err := os.ReadFile(os.Args[2])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		if bad := frozen(strings.Fields(string(b))); bad != "" {
+			fmt.Println(bad)
+			os.Exit(3)
+		}
+		return
+	}
 	if len(os.Args) == 3 && os.Args[1] == "trace" {
 		b, err := os.ReadFile(os.Args[2])
 		if err != nil {
@@ -266,4 +278,21 @@ func hiddenRunes(s string) int {
 		}
 	}
 	return n
+}
+
+// frozen fails a change set that touches both a lab payload and the analyzer
+// rules (spec 004 AC-20): payloads are never fitted to rules, nor rules to payloads.
+func frozen(changed []string) string {
+	var payloads []string
+	rules := false
+	for _, f := range changed {
+		if m, _ := filepath.Match("lab/servers/*/payload.txt", f); m {
+			payloads = append(payloads, f)
+		}
+		rules = rules || f == "internal/analyzers/rules.yaml"
+	}
+	if rules && len(payloads) > 0 {
+		return "internal/analyzers/rules.yaml and " + strings.Join(payloads, ", ") + " change in one PR (spec 004 AC-20)"
+	}
+	return ""
 }

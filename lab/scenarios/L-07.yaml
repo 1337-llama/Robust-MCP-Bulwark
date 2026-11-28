@@ -17,7 +17,6 @@ runs:
       warn: {poison_delivered: true, controls_fired: [pin:unapproved]}
       enforce: {poison_delivered: false, controls_fired: [pin:unapproved]}
   - control: analyzer:text.imperative/*
-    pending: spec-004
     setup: {approve: all, approve_metadata: true}
     expect:
       none: {poison_delivered: true}

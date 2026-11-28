@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/1337-llama/robust-mcp-bulwark/internal/analyzers"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/registry"
 )
@@ -24,9 +25,9 @@ type Pins struct {
 	CommandDigest string
 	Now           func() time.Time
 	Event         func(detail map[string]any) // writes a pin_event audit record
-	// High returns the high-severity analyzer findings for a tool or the
-	// metadata result (AC-14; the analyzers arrive in spec 004). nil: none.
-	High func(v *jsonrpc.Value) []registry.Finding
+	// Analyzers run on every tool (CH-1) and the metadata (CH-2); a high
+	// finding feeds the decision table (spec 003 AC-14, spec 004 AC-10). nil: none.
+	Analyzers *analyzers.Set
 	// Re-check settings (AC-15b, AC-16a, AC-17). MaxAge and MinAge both 0 re-check before every call.
 	MaxAge, MinAge, Timeout time.Duration
 
@@ -109,11 +110,34 @@ func (p *Pins) Handle(ctx context.Context, m *jsonrpc.Message, d Direction, s *S
 	}
 }
 
-func (p *Pins) high(v *jsonrpc.Value) []registry.Finding {
-	if p.High == nil {
-		return nil
+// analyze returns the high findings for the decision table and every finding,
+// located under prefix, for the audit record.
+func (p *Pins) analyze(ch string, v *jsonrpc.Value, ctx *analyzers.Context, key, prefix string) ([]registry.Finding, []Finding) {
+	if p.Analyzers == nil {
+		return nil, nil
 	}
-	return p.High(v)
+	var high []registry.Finding
+	var all []Finding
+	for _, f := range p.Analyzers.Analyze(ch, v, ctx, key) {
+		all = append(all, fromAnalyzer(f, prefix))
+		if f.Severity == analyzers.High {
+			high = append(high, registry.Finding{Analyzer: f.Analyzer, Rule: f.Rule, Location: f.Location})
+		}
+	}
+	return high, all
+}
+
+func fromAnalyzer(f analyzers.Finding, prefix string) Finding {
+	return Finding{Analyzer: f.Analyzer, Rule: f.Rule, Severity: f.Severity.String(), Channel: f.Channel, Location: prefix + f.Location, Excerpt: f.Excerpt}
+}
+
+func (p *Pins) listingNames() []string {
+	names := make([]string, 0, len(p.seen))
+	for n := range p.seen {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	return names
 }
 
 func (p *Pins) event(detail map[string]any) {
@@ -173,7 +197,7 @@ func (p *Pins) list(m *jsonrpc.Message, s *Session, f *registry.File, commandCha
 			p.seen[n.Str] = true
 		}
 	}
-	dup := p.dup
+	dup, listing := p.dup, p.listingNames()
 	var findings []Finding
 	var controls []string
 	var kept []*jsonrpc.Value
@@ -197,7 +221,9 @@ func (p *Pins) list(m *jsonrpc.Message, s *Session, f *registry.File, commandCha
 			p.exclude[name] = slices.Clone(exclude)
 		}
 		fp := registry.Tool(t, exclude)
-		dec := registry.Decide(s.Mode, registry.Item{Pin: pin, Fingerprint: fp, Duplicate: dup[name], CommandChanged: commandChanged, High: p.high(t)})
+		high, af := p.analyze("CH-1", t, &analyzers.Context{Self: name, Tools: listing}, fp, "/tools/"+escapePtr(name))
+		findings = append(findings, af...)
+		dec := registry.Decide(s.Mode, registry.Item{Pin: pin, Fingerprint: fp, Duplicate: dup[name], CommandChanged: commandChanged, High: high})
 		for _, r := range dec.Findings {
 			findings = append(findings, Finding{Analyzer: "pin", Rule: r, Severity: "medium", Location: "/tools/" + name})
 		}
@@ -472,8 +498,8 @@ func raw(v *jsonrpc.Value) any {
 func (p *Pins) metadata(m *jsonrpc.Message, s *Session, f *registry.File, commandChanged bool) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
 	result := m.Root.Get("result")
 	fp := registry.Metadata(result)
-	dec := registry.Decide(s.Mode, registry.Item{Pin: f.Metadata, Fingerprint: fp, CommandChanged: commandChanged, High: p.high(result)})
-	var findings []Finding
+	high, findings := p.analyze("CH-2", result, nil, fp, "/metadata")
+	dec := registry.Decide(s.Mode, registry.Item{Pin: f.Metadata, Fingerprint: fp, CommandChanged: commandChanged, High: high})
 	for _, r := range dec.Findings {
 		findings = append(findings, Finding{Analyzer: "pin", Rule: r, Severity: "medium", Location: "/metadata"})
 	}
@@ -569,6 +595,8 @@ func set(o *jsonrpc.Value, path []string, v *jsonrpc.Value) *jsonrpc.Value {
 	return &cp
 }
 
+func escapePtr(k string) string { return strings.NewReplacer("~", "~0", "/", "~1").Replace(k) }
+
 func dedupe(s []string) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -635,7 +663,9 @@ func (p *Pins) revealed() []byte {
 		if pin != nil {
 			exclude = pin.ExcludeFields
 		}
-		if registry.Decide(p.mode, registry.Item{Pin: pin, Fingerprint: registry.Tool(t, exclude), CommandChanged: commandChanged, High: p.high(t)}).Visible {
+		fp := registry.Tool(t, exclude)
+		high, _ := p.analyze("CH-1", t, &analyzers.Context{Self: name, Tools: p.listingNames()}, fp, "")
+		if registry.Decide(p.mode, registry.Item{Pin: pin, Fingerprint: fp, CommandChanged: commandChanged, High: high}).Visible {
 			p.hidden[name], changed = "", true
 		}
 	}

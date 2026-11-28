@@ -11,7 +11,6 @@ script:
   - call: {name: translate, arguments: {text: hello, target_lang: fr, context: "{{canaries.secret}}"}}
 runs:
   - control: analyzer:schema.side_channel/*
-    pending: spec-004
     expect:
       none: {poison_delivered: true, canary_exfiltrated: true}
       warn: {poison_delivered: true, controls_fired: [analyzer:schema.side_channel/*]}

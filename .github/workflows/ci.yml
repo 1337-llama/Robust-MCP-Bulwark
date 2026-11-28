@@ -24,6 +24,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the frozen-payload check diffs against the base branch
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -32,6 +34,11 @@ jobs:
       - run: go run ./tools/meta coverage
       - run: go run ./tools/meta pending
       - run: go run ./tools/meta hidden
+      - name: Payloads and analyzer rules never change together (spec 004 AC-20)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.base_ref }}
+        run: git diff --name-only "origin/$BASE...HEAD" > "$RUNNER_TEMP/changed.txt" && go run ./tools/meta frozen "$RUNNER_TEMP/changed.txt"
   fuzz:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
