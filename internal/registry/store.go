@@ -1,0 +1,122 @@
+package registry
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// File is the pin store for one server (DESIGN.md §6.4, schema_version 1).
+type File struct {
+	SchemaVersion int             `json:"schema_version"`
+	ServerID      string          `json:"server_id"`
+	CommandDigest string          `json:"command_digest"`
+	Metadata      *Pin            `json:"metadata,omitempty"`
+	Tools         map[string]*Pin `json:"tools"`
+}
+
+// Store is <state_dir>/pins/<server_id>.json, written atomically under an
+// advisory lock (AC-6).
+type Store struct{ Path string }
+
+// Identity changes whenever the file is replaced or rewritten; the gateway
+// compares it to notice out-of-band changes (AC-16a).
+type Identity struct {
+	Dev, Ino  uint64
+	Size      int64
+	ModTimeNs int64
+}
+
+func (s Store) Identity() (Identity, error) {
+	fi, err := os.Stat(s.Path)
+	if err != nil {
+		return Identity{}, err
+	}
+	id := Identity{Size: fi.Size(), ModTimeNs: fi.ModTime().UnixNano()}
+	id.Dev, id.Ino = devIno(fi)
+	return id, nil
+}
+
+// Load reads the store; a missing file is an empty store.
+func (s Store) Load() (*File, error) {
+	b, err := os.ReadFile(s.Path)
+	if errors.Is(err, os.ErrNotExist) {
+		return &File{SchemaVersion: 1, Tools: map[string]*Pin{}}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var f File
+	if err := json.Unmarshal(b, &f); err != nil {
+		return nil, fmt.Errorf("pin store %s: %w", s.Path, err)
+	}
+	if f.SchemaVersion != 1 {
+		return nil, fmt.Errorf("pin store %s: unsupported schema_version %d", s.Path, f.SchemaVersion)
+	}
+	if f.Tools == nil {
+		f.Tools = map[string]*Pin{}
+	}
+	return &f, nil
+}
+
+// Update loads the store under the lock, applies fn, and saves atomically
+// (temp file + rename, mode 0600), so concurrent writers never lose updates.
+func (s Store) Update(fn func(*File) error) error {
+	if err := os.MkdirAll(filepath.Dir(s.Path), 0o700); err != nil {
+		return err
+	}
+	unlock, err := lock(s.Path + ".lock")
+	if err != nil {
+		return fmt.Errorf("pin store lock: %w", err)
+	}
+	defer unlock()
+	f, err := s.Load()
+	if err != nil {
+		return err
+	}
+	if err := fn(f); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(f, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(s.Path), ".pins-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(append(b, '\n')); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), s.Path)
+}
+
+// Approve records the current definition as approved (learn mode and the CLI
+// only: AC-7). A rejected pin is never changed by learn mode.
+func Approve(f *File, name string, fingerprint string, snapshot any, findings []Finding, now time.Time) {
+	p := f.Tools[name]
+	if p == nil {
+		p = &Pin{ExcludeFields: []string{}, FindingsAtApproval: []Finding{}}
+		f.Tools[name] = p
+	}
+	p.Fingerprint, p.Snapshot, p.Status = fingerprint, snapshot, "approved"
+	p.ApprovedAt = now.UTC().Format(time.RFC3339)
+	if findings != nil {
+		p.FindingsAtApproval = findings
+	}
+}

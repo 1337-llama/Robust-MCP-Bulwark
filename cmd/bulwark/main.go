@@ -154,6 +154,10 @@ func wrap(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return fail("%v", err)
 	}
 	defer aw.Close()
+	for _, w := range state.UnpinnedPackages(argv) { // spec 003 AC-5
+		fmt.Fprintln(stderr, "bulwark: warning: identity.unpinned_package:", w)
+		aw.Write(audit.Record{Event: "pin_event", ServerID: id, Reason: "identity.unpinned_package: " + w})
+	}
 	conn := &mcprev.Conn{}
 	chain := pipeline.Chain{
 		pipeline.Revision{Conn: conn},
