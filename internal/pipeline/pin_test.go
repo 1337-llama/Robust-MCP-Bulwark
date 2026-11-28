@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -258,5 +259,42 @@ func TestPinsWatchListChanged(t *testing.T) {
 	})
 	if line := p.revealed(); line != nil {
 		t.Errorf("sent without a listen stream: %s", line)
+	}
+}
+
+// Verifies: FR-021 (AC-7, AC-9: only learn approves; warn and enforce never change the pin store, whatever the traffic; T8)
+func FuzzPinsNoStatusChange(f *testing.F) {
+	f.Add([]byte{0, 1, 2, 3, 4, 5, 6, 7})
+	f.Fuzz(func(t *testing.T, ops []byte) {
+		p, _ := newPins(t)
+		run(t, p, "learn", "tools/list", list2, ServerToClient)
+		p.Store.Update(func(f *registry.File) error { f.Tools["b"].Status = "rejected"; return nil })
+		before, _ := os.ReadFile(p.Store.Path)
+		lines := []string{list2, strings.Replace(list2, `"B"`, `"B2"`, 1), `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"c"},{"name":"a","description":"A"}]}}`,
+			`{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"a"},{"name":"a"}],"nextCursor":"x"}}`}
+		for _, op := range ops {
+			mode := []string{"warn", "enforce"}[op&1]
+			switch op >> 1 % 4 {
+			case 0, 1:
+				run(t, p, mode, "tools/list", lines[int(op>>3)%len(lines)], ServerToClient)
+			case 2:
+				run(t, p, mode, "", call([]string{"a", "b", "c"}[int(op>>3)%3]), ClientToServer)
+			case 3:
+				run(t, p, mode, "initialize", `{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-11-25","capabilities":{},"instructions":"x"}}`, ServerToClient)
+			}
+		}
+		if after, _ := os.ReadFile(p.Store.Path); string(after) != string(before) {
+			t.Fatalf("the store changed outside learn:\n%s\n%s", before, after)
+		}
+	})
+}
+
+// Verifies: FR-021 (AC-8: arg_roles come from configuration and are never stored in a pin; T9)
+func TestPinHasNoArgRoles(t *testing.T) {
+	p, _ := newPins(t)
+	run(t, p, "learn", "tools/list", list2, ServerToClient)
+	b, _ := os.ReadFile(p.Store.Path)
+	if strings.Contains(string(b), "arg_roles") {
+		t.Fatalf("pin store holds arg_roles: %s", b)
 	}
 }

@@ -190,6 +190,23 @@ func (p *Proxy) audit(r audit.Record) bool {
 	return true
 }
 
+// runChain runs the chain on a copy of the session, so no lock is held while an
+// interceptor waits (a gateway-originated re-check waits on the server loop).
+// Only the revision a client message is assigned is written back.
+func (p *Proxy) runChain(m *jsonrpc.Message, d pipeline.Direction, method string) (pipeline.Result, pipeline.Session) {
+	p.sessMu.Lock()
+	s := p.sess
+	p.sessMu.Unlock()
+	s.Method = method
+	res := p.o.Chain.Run(context.Background(), m, d, &s)
+	if d == pipeline.ClientToServer {
+		p.sessMu.Lock()
+		p.sess.Revision = s.Revision
+		p.sessMu.Unlock()
+	}
+	return res, s
+}
+
 func (p *Proxy) revision() string {
 	p.sessMu.Lock()
 	defer p.sessMu.Unlock()
@@ -208,7 +225,11 @@ func (p *Proxy) write(w *lockedWriter, b []byte) {
 }
 
 func (p *Proxy) record(event string, m *jsonrpc.Message, dir string, res *pipeline.Result, reason string) bool {
-	r := audit.Record{Event: event, Direction: dir, Revision: p.revision(), Reason: reason}
+	return p.recordDetail(event, m, dir, res, reason, nil)
+}
+
+func (p *Proxy) recordDetail(event string, m *jsonrpc.Message, dir string, res *pipeline.Result, reason string, detail map[string]any) bool {
+	r := audit.Record{Event: event, Direction: dir, Revision: p.revision(), Reason: reason, Detail: detail}
 	if m != nil {
 		r.Method = m.Method
 		if m.ID != nil {
@@ -303,10 +324,7 @@ func (p *Proxy) fromClient(line []byte) {
 			return
 		}
 	}
-	p.sessMu.Lock()
-	p.sess.Method = m.Method
-	res := p.o.Chain.Run(context.Background(), m, pipeline.ClientToServer, &p.sess)
-	p.sessMu.Unlock()
+	res, _ := p.runChain(m, pipeline.ClientToServer, m.Method)
 	ok := p.record("call_decision", m, "c2s", &res, errString(res.Err))
 	if res.Verdict == pipeline.Block || !ok {
 		var reply *jsonrpc.Message
@@ -422,18 +440,16 @@ func (p *Proxy) fromServer(line []byte) {
 			return
 		}
 	}
-	p.sessMu.Lock()
-	p.sess.Method = m.Method
+	method := m.Method
 	if m.Kind == jsonrpc.Response {
-		p.sess.Method, _ = p.clientMethod(key(m.ID))
+		method, _ = p.clientMethod(key(m.ID))
 	}
-	res := p.o.Chain.Run(context.Background(), m, pipeline.ServerToClient, &p.sess)
-	event := map[string]string{"tools/list": "tools_list", "initialize": "metadata", "server/discover": "metadata"}[p.sess.Method]
-	p.sessMu.Unlock()
+	res, sess := p.runChain(m, pipeline.ServerToClient, method)
+	event := map[string]string{"tools/list": "tools_list", "initialize": "metadata", "server/discover": "metadata"}[method]
 	if event == "" || m.Kind != jsonrpc.Response {
 		event = "call_decision"
 	}
-	ok := p.record(event, m, "s2c", &res, errString(res.Err))
+	ok := p.recordDetail(event, m, "s2c", &res, errString(res.Err), sess.Detail)
 	if m.Kind == jsonrpc.Response {
 		p.takeClientReq(key(m.ID))
 	}

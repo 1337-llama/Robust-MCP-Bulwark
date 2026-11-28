@@ -12,6 +12,7 @@ import (
 	"github.com/1337-llama/robust-mcp-bulwark/internal/audit"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/mcprev"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/registry"
 )
 
 // corpus reads testdata/transcript.jsonl: a generated, representative message
@@ -43,6 +44,13 @@ func process(chain Chain, w *audit.Writer, line []byte, s *Session) {
 	if m.Kind == jsonrpc.Response || (m.Kind == jsonrpc.Notification && m.Method != "notifications/initialized") {
 		d = ServerToClient
 	}
+	if m.Kind == jsonrpc.Request {
+		methods[string(jsonrpc.Serialize(m.ID))] = m.Method
+	}
+	s.Method = m.Method
+	if m.Kind == jsonrpc.Response {
+		s.Method = methods[string(jsonrpc.Serialize(m.ID))]
+	}
 	res := chain.Run(context.Background(), m, d, s)
 	if res.Msg != nil {
 		jsonrpc.Serialize(res.Msg.Root)
@@ -60,21 +68,35 @@ func writer(t testing.TB) *audit.Writer {
 	return w
 }
 
-func newChain() Chain {
-	return Chain{Revision{Conn: &mcprev.Conn{}}, &RateLimit{PerSecond: 1 << 30, Now: time.Now}}
+// methods maps request ids to methods, as the proxy does (single goroutine here).
+var methods = map[string]string{}
+
+// newChain is the gateway chain with pinning (spec 003 AC-21), its store
+// seeded by a learn pass over the corpus so enforce decides approved items.
+func newChain(t testing.TB) Chain {
+	pins := &Pins{Store: registry.Store{Path: filepath.Join(t.TempDir(), "pins.json")}, Now: time.Now, MaxAge: 300 * time.Second, MinAge: 30 * time.Second}
+	c := Chain{Revision{Conn: &mcprev.Conn{}}, &RateLimit{PerSecond: 1 << 30, Now: time.Now}, pins}
+	learn, w := &Session{Mode: "learn"}, writer(t)
+	for _, l := range corpus(t) {
+		process(c, w, l, learn)
+	}
+	if f, _ := pins.Store.Load(); len(f.Tools) == 0 {
+		t.Fatal("the learn pass pinned nothing")
+	}
+	return c
 }
 
 func BenchmarkPipeline(b *testing.B) {
-	lines, chain, s, w := corpus(b), newChain(), &Session{Mode: "enforce"}, writer(b)
+	lines, chain, s, w := corpus(b), newChain(b), &Session{Mode: "enforce"}, writer(b)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		process(chain, w, lines[i%len(lines)], s)
 	}
 }
 
-// Verifies: NFR-004 (spec 002 AC-31: p95 per message < 5 ms, in process, upstream excluded)
+// Verifies: NFR-004 (spec 002 AC-31, spec 003 AC-21 with pinning: p95 per message < 5 ms, in process, upstream excluded)
 func TestLatencyGate(t *testing.T) {
-	lines, chain, s, w := corpus(t), newChain(), &Session{Mode: "enforce"}, writer(t)
+	lines, chain, s, w := corpus(t), newChain(t), &Session{Mode: "enforce"}, writer(t)
 	var samples []time.Duration
 	for round := 0; round < 50; round++ {
 		for _, l := range lines {

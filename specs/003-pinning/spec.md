@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Ready (on merge of this PR) |
+| Status | Done |
 | Traces to | FR-021, FR-030, FR-033; threats T-06, T-08, T-18; mitigations M-2, M-8 |
 | Milestone | M2 |
 | Depends on | Spec 002 (pipeline, canonical form, gateway-originated requests, audit) |

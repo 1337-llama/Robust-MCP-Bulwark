@@ -45,7 +45,8 @@ type Gateway interface {
 type Session struct {
 	Mode     string // learn | warn | enforce
 	Revision string
-	Method   string // the request's method; for a response, the method it answers
+	Method   string         // the request's method; for a response, the method it answers
+	Detail   map[string]any // extra fields for this message's audit record
 }
 
 type Interceptor interface {

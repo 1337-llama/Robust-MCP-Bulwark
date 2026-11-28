@@ -42,3 +42,5 @@ jobs:
           go-version-file: go.mod
       - name: Fuzz the JSON-RPC parser for 60 s (spec 002 AC-9)
         run: go test -run '^$' -fuzz FuzzParseSerialize -fuzztime 60s ./internal/jsonrpc
+      - name: Fuzz pin status transitions for 30 s (spec 003 T8)
+        run: go test -run '^$' -fuzz FuzzPinsNoStatusChange -fuzztime 30s ./internal/pipeline
