@@ -24,7 +24,7 @@ func msg(t *testing.T, s string) *jsonrpc.Message {
 func newPins(t *testing.T) (*Pins, *[]map[string]any) {
 	var events []map[string]any
 	return &Pins{Store: registry.Store{Path: filepath.Join(t.TempDir(), "pins.json")}, ServerID: "s", CommandDigest: "sha256:c",
-		Now: func() time.Time { return time.Unix(0, 0) }, Event: func(d map[string]any) { events = append(events, d) }}, &events
+		Now: func() time.Time { return time.Unix(0, 0) }, MaxAge: 300 * time.Second, MinAge: 30 * time.Second, Event: func(d map[string]any) { events = append(events, d) }}, &events
 }
 
 func run(t *testing.T, p *Pins, mode, method, line string, d Direction) Result {
@@ -244,6 +244,7 @@ func TestPinsWatchListChanged(t *testing.T) {
 			t.Fatalf("%s: no list_changed", rev)
 		}
 		cancel()
+		p.Attach(&fakeServer{pages: []string{pageV1}}) // the store change made the view stale: the call re-checks
 		if r := run(t, p, "enforce", "", call("a"), ClientToServer); r.Verdict != Forward {
 			t.Errorf("%s: the newly approved tool must be callable", rev)
 		}

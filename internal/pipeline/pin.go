@@ -260,11 +260,17 @@ func (p *Pins) call(ctx context.Context, m *jsonrpc.Message, s *Session) (Verdic
 	stale, allowed := p.view.check(p.Now(), p.MaxAge, p.MinAge)
 	gw := p.gw
 	p.mu.Unlock()
-	if stale && gw != nil {
+	if stale {
 		if !allowed {
 			return block("pin.recheck_pending", "pin:recheck_pending")
 		}
+		if gw == nil {
+			return block("pin.recheck_failed", "pin:recheck_failed") // no way to re-check: fail closed
+		}
 		if err := p.recheck(ctx, gw, m, s); err != nil {
+			p.mu.Lock() // stale again, possibly half-applied: retry on the event tier (1 s), not after min_age
+			p.view.event, p.view.lastEvent = true, p.Now()
+			p.mu.Unlock()
 			return block("pin.recheck_failed", "pin:recheck_failed")
 		}
 	}
@@ -286,17 +292,12 @@ func (p *Pins) call(ctx context.Context, m *jsonrpc.Message, s *Session) (Verdic
 
 // recheck fetches the whole tools/list itself (AC-15a–c) and applies it to the view.
 func (p *Pins) recheck(ctx context.Context, gw Gateway, trigger *jsonrpc.Message, s *Session) error {
-	f, err := p.Store.Load()
-	if err != nil {
-		return err
-	}
-	commandChanged := f.CommandDigest != "" && f.CommandDigest != p.CommandDigest
-	p.mu.Lock()
-	p.fresh = true
-	p.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, p.timeout()) // one deadline for the whole re-check (AC-15b)
+	defer cancel()
+	var pages []*jsonrpc.Message // fetched and checked in full before any is applied
 	cursor, total := (*jsonrpc.Value)(nil), 0
-	for page := 0; ; page++ {
-		if page == 100 {
+	for {
+		if len(pages) == 100 {
 			return errors.New("re-check: more than 100 pages")
 		}
 		var members []jsonrpc.Member
@@ -310,28 +311,47 @@ func (p *Pins) recheck(ctx context.Context, gw Gateway, trigger *jsonrpc.Message
 		if err != nil {
 			return err
 		}
+		if tools := resp.Root.Get("result").Get("tools"); tools == nil || tools.Kind != jsonrpc.Array {
+			return errors.New("re-check: a page has no tools array")
+		}
 		if total += len(jsonrpc.Serialize(resp.Root)); total > 16<<20 {
 			return errors.New("re-check: more than 16 MiB")
 		}
-		ls := &Session{Mode: s.Mode, Revision: s.Revision, Method: "tools/list"}
-		if _, _, _, _, err := p.list(resp, ls, f, commandChanged); err != nil {
+		pages = append(pages, resp)
+		if cursor = resp.Root.Get("result").Get("nextCursor"); cursor == nil {
+			break
+		}
+	}
+	f, err := p.Store.Load()
+	if err != nil {
+		return err
+	}
+	commandChanged := f.CommandDigest != "" && f.CommandDigest != p.CommandDigest
+	p.mu.Lock()
+	p.fresh = true
+	p.mu.Unlock()
+	var controls []string
+	for _, resp := range pages {
+		_, _, _, cs, err := p.list(resp, &Session{Mode: s.Mode, Revision: s.Revision, Method: "tools/list"}, f, commandChanged)
+		if err != nil {
 			return err
 		}
-		if cursor = resp.Root.Get("result").Get("nextCursor"); cursor == nil {
-			return nil
-		}
+		controls = append(controls, cs...)
 	}
+	p.event(map[string]any{"change": "recheck", "pages": len(pages), "controls": dedupe(controls)}) // an audit trail for the whole listing
+	return nil
 }
 
-// request sends a gateway-originated request with the configured timeout; an
-// error response counts as a failure (AC-15b).
-func (p *Pins) request(ctx context.Context, gw Gateway, method string, params *jsonrpc.Value) (*jsonrpc.Message, error) {
-	timeout := p.Timeout
-	if timeout == 0 {
-		timeout = 10 * time.Second
+func (p *Pins) timeout() time.Duration {
+	if p.Timeout == 0 {
+		return 10 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+	return p.Timeout
+}
+
+// request sends a gateway-originated request; an error response counts as a
+// failure (AC-15b). The caller sets the deadline.
+func (p *Pins) request(ctx context.Context, gw Gateway, method string, params *jsonrpc.Value) (*jsonrpc.Message, error) {
 	resp, err := gw.Request(ctx, method, params)
 	if err != nil {
 		return nil, err
@@ -376,6 +396,8 @@ func (p *Pins) ownDiscover(ctx context.Context, m *jsonrpc.Message, s *Session) 
 		return []Finding{finding("pin.discover_failed", "medium")}, nil
 	}
 	commandChanged := f.CommandDigest != "" && f.CommandDigest != p.CommandDigest
+	ctx, cancel := context.WithTimeout(ctx, p.timeout())
+	defer cancel()
 	resp, err := p.request(ctx, gw, "server/discover", &jsonrpc.Value{Kind: jsonrpc.Object, Members: []jsonrpc.Member{{Name: "_meta", Value: ownMeta(m, s)}}})
 	if err != nil { // treated as unapproved; the gateway continues (AC-15b)
 		if s.Mode == "warn" || s.Mode == "enforce" {

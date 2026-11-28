@@ -201,3 +201,32 @@ func TestRecheckControls(t *testing.T) {
 		t.Fatalf("pending: %v", r.Controls)
 	}
 }
+
+// Verifies: FR-030 (AC-15b, AC-17: a malformed or half-failed re-check blocks the call, leaves the view stale, and retries after 1 s)
+func TestRecheckMalformed(t *testing.T) {
+	for _, bad := range []string{`{}`, `{"tools":"x"}`} {
+		p, _ := newPins(t)
+		now := time.Unix(1000, 0)
+		p.Now = func() time.Time { return now }
+		run(t, p, "learn", "tools/list", `{"jsonrpc":"2.0","id":1,"result":`+pageV1+`}`, ServerToClient)
+		run(t, p, "enforce", "tools/list", `{"jsonrpc":"2.0","id":1,"result":`+pageV1+`}`, ServerToClient)
+		srv := &fakeServer{pages: []string{`{"tools":[{"name":"a","description":"A"}],"nextCursor":"1"}`, bad}}
+		p.Attach(srv)
+		now = now.Add(301 * time.Second)
+		if r := run(t, p, "enforce", "", call("a"), ClientToServer); r.Verdict != Block || findingRules(r) != "pin.recheck_failed" {
+			t.Fatalf("%s: %v %s", bad, r.Verdict, findingRules(r))
+		}
+		if r := run(t, p, "enforce", "", call("b"), ClientToServer); findingRules(r) != "pin.recheck_pending" {
+			t.Fatalf("%s: within 1 s: %s", bad, findingRules(r))
+		}
+		now = now.Add(time.Second)
+		srv.pages = []string{pageV1}
+		if r := run(t, p, "enforce", "", call("b"), ClientToServer); r.Verdict != Forward {
+			t.Fatalf("%s: retry after 1 s: %v %s", bad, r.Verdict, findingRules(r))
+		}
+	}
+	p, _ := newPins(t) // no gateway attached: a stale view fails closed
+	if r := run(t, p, "enforce", "", call("a"), ClientToServer); findingRules(r) != "pin.recheck_failed" {
+		t.Fatalf("no gateway: %s", findingRules(r))
+	}
+}
