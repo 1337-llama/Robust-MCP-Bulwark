@@ -33,6 +33,14 @@ type Finding struct {
 	Location string `json:"location,omitempty"`
 }
 
+// Gateway is what the proxy offers interceptors for gateway-originated traffic.
+type Gateway interface {
+	// Request sends a request to the server and waits for its response, which is
+	// never forwarded. Never call it from the server-to-client path.
+	Request(ctx context.Context, method string, params *jsonrpc.Value) (*jsonrpc.Message, error)
+	Notify(line []byte) // sends a notification to the client
+}
+
 // Session is the per-connection state interceptors may read.
 type Session struct {
 	Mode     string // learn | warn | enforce

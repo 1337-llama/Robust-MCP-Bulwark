@@ -45,6 +45,7 @@ type Options struct {
 	Digest         string        // command_digest, for the start record
 	ConfigDigest   string
 	Version        string
+	OnStart        func(pipeline.Gateway) // called once the server is running
 }
 
 type Proxy struct {
@@ -115,6 +116,9 @@ func Run(ctx context.Context, o Options, argv []string, stdin io.Reader, stdout,
 	}
 	outW.Close()
 	p.toChild = &lockedWriter{w: childIn}
+	if o.OnStart != nil {
+		o.OnStart(p)
+	}
 	p.audit(audit.Record{Event: "start", Detail: map[string]any{"mode": o.Mode, "command_digest": o.Digest, "config_digest": o.ConfigDigest, "version": o.Version}})
 
 	sigs := make(chan os.Signal, 1)
@@ -493,6 +497,9 @@ func (p *Proxy) Request(ctx context.Context, method string, params *jsonrpc.Valu
 		return nil, ctx.Err()
 	}
 }
+
+// Notify sends a gateway-originated notification to the client.
+func (p *Proxy) Notify(line []byte) { p.write(p.toClient, line) }
 
 func (p *Proxy) deliverOwn(k string, m *jsonrpc.Message) bool {
 	p.mu.Lock()

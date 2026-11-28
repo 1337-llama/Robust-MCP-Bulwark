@@ -160,18 +160,22 @@ func wrap(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		aw.Write(audit.Record{Event: "pin_event", ServerID: id, Reason: "identity.unpinned_package: " + w})
 	}
 	conn := &mcprev.Conn{}
+	pins := &pipeline.Pins{ // spec 003
+		Store: registry.Store{Path: filepath.Join(*stateDir, "pins", id+".json")}, ServerID: id, CommandDigest: digest, Now: time.Now,
+		Event: func(d map[string]any) { aw.Write(audit.Record{Event: "pin_event", ServerID: id, Detail: d}) },
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	chain := pipeline.Chain{
 		pipeline.Revision{Conn: conn},
 		&pipeline.RateLimit{PerSecond: cfg.Limits.NotificationsPerSecond, Now: time.Now},
-		&pipeline.Pins{ // spec 003
-			Store: registry.Store{Path: filepath.Join(*stateDir, "pins", id+".json")}, ServerID: id, CommandDigest: digest, Now: time.Now,
-			Event: func(d map[string]any) { aw.Write(audit.Record{Event: "pin_event", ServerID: id, Detail: d}) },
-		},
+		pins,
 	}
-	code, err := proxy.Run(context.Background(), proxy.Options{
+	code, err := proxy.Run(ctx, proxy.Options{
 		Mode: effective, ServerID: id, MaxMessage: cfg.Limits.MaxMessageBytes, MaxDepth: cfg.Limits.MaxDepth,
 		MaxOutstanding: cfg.Limits.MaxOutstandingRequests, Chain: chain, Conn: conn, Audit: aw,
 		Digest: digest, ConfigDigest: cfgDigest, Version: version,
+		OnStart: func(g pipeline.Gateway) { go pins.Watch(ctx, g, time.Second) }, // AC-14a: the 1 s event tier
 	}, argv, stdin, stdout, stderr)
 	if err != nil {
 		fmt.Fprintln(stderr, "bulwark:", err)

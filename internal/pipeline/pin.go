@@ -20,27 +20,52 @@ type Pins struct {
 	CommandDigest string
 	Now           func() time.Time
 	Event         func(detail map[string]any) // writes a pin_event audit record
+	// High returns the high-severity analyzer findings for a tool or the
+	// metadata result (AC-14; the analyzers arrive in spec 004). nil: none.
+	High func(v *jsonrpc.Value) []registry.Finding
 
-	mu      sync.Mutex
-	exclude map[string][]string // last exclude_fields seen per tool (AC-3)
-	hidden  map[string]string   // tool name -> "" if callable, else the control that hid it (latest listing)
-	seen    []string            // names in the current (possibly paginated) listing
-	fresh   bool                // a tools/list request without a cursor started a new listing
+	mu       sync.Mutex
+	mode     string
+	revision string
+	listen   *jsonrpc.Value            // id of the open subscriptions/listen stream with toolsListChanged (2026-07-28)
+	tools    map[string]*jsonrpc.Value // the latest listing's definitions, for re-deciding on a store change (AC-14a)
+	exclude  map[string][]string       // last exclude_fields seen per tool (AC-3)
+	hidden   map[string]string         // tool name -> "" if callable, else the control that hid it (latest listing)
+	seen     []string                  // names in the current (possibly paginated) listing
+	fresh    bool                      // a tools/list request without a cursor started a new listing
 }
 
 func (*Pins) Name() string { return "pins" }
 
 func (p *Pins) Match(m *jsonrpc.Message, d Direction, s *Session) bool {
 	switch {
+	case d == ServerToClient && m.Kind == jsonrpc.Response && s.Method == "subscriptions/listen":
+		return true // the stream closed
 	case d == ServerToClient && m.Kind == jsonrpc.Response && m.Root.Get("result") != nil:
 		return s.Method == "tools/list" || s.Method == "server/discover" || s.Method == "initialize"
 	case d == ClientToServer && m.Kind == jsonrpc.Request:
-		return m.Method == "tools/call" || m.Method == "tools/list"
+		return m.Method == "tools/call" || m.Method == "tools/list" || m.Method == "subscriptions/listen"
 	}
 	return false
 }
 
 func (p *Pins) Handle(_ context.Context, m *jsonrpc.Message, d Direction, s *Session) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
+	p.mu.Lock()
+	p.mode, p.revision = s.Mode, s.Revision
+	switch {
+	case d == ClientToServer && m.Method == "subscriptions/listen":
+		if v := m.Root.Get("params").Get("notifications").Get("toolsListChanged"); v != nil && v.Kind == jsonrpc.Bool && v.Bool {
+			p.listen = m.ID
+		}
+	case d == ServerToClient && s.Method == "subscriptions/listen":
+		if p.listen != nil && string(jsonrpc.Serialize(p.listen)) == string(jsonrpc.Serialize(m.ID)) {
+			p.listen = nil
+		}
+	}
+	p.mu.Unlock()
+	if m.Method == "subscriptions/listen" || s.Method == "subscriptions/listen" {
+		return Forward, m, nil, nil, nil
+	}
 	if d == ClientToServer && m.Method == "tools/list" {
 		if m.Root.Get("params").Get("cursor") == nil {
 			p.mu.Lock()
@@ -65,6 +90,13 @@ func (p *Pins) Handle(_ context.Context, m *jsonrpc.Message, d Direction, s *Ses
 	}
 }
 
+func (p *Pins) high(v *jsonrpc.Value) []registry.Finding {
+	if p.High == nil {
+		return nil
+	}
+	return p.High(v)
+}
+
 func (p *Pins) event(detail map[string]any) {
 	if p.Event != nil {
 		p.Event(detail)
@@ -85,7 +117,7 @@ func (p *Pins) list(m *jsonrpc.Message, s *Session, f *registry.File, commandCha
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.hidden == nil || p.fresh { // the first page of a new listing
-		p.hidden, p.seen, p.fresh = map[string]string{}, nil, false
+		p.hidden, p.tools, p.seen, p.fresh = map[string]string{}, map[string]*jsonrpc.Value{}, nil, false
 	}
 	var names []string
 	for _, t := range tools.Elems {
@@ -118,7 +150,7 @@ func (p *Pins) list(m *jsonrpc.Message, s *Session, f *registry.File, commandCha
 			p.exclude[name] = slices.Clone(exclude)
 		}
 		fp := registry.Tool(t, exclude)
-		dec := registry.Decide(s.Mode, registry.Item{Pin: pin, Fingerprint: fp, Duplicate: dup[name], CommandChanged: commandChanged})
+		dec := registry.Decide(s.Mode, registry.Item{Pin: pin, Fingerprint: fp, Duplicate: dup[name], CommandChanged: commandChanged, High: p.high(t)})
 		for _, r := range dec.Findings {
 			findings = append(findings, Finding{Analyzer: "pin", Rule: r, Severity: "medium", Location: "/tools/" + name})
 		}
@@ -131,7 +163,7 @@ func (p *Pins) list(m *jsonrpc.Message, s *Session, f *registry.File, commandCha
 		if dec.Visible {
 			kept = append(kept, t)
 		}
-		p.hidden[name] = ""
+		p.hidden[name], p.tools[name] = "", t
 		if !dec.Visible {
 			p.hidden[name] = "pin:unapproved"
 			if len(dec.Controls) > 0 {
@@ -189,7 +221,7 @@ func (p *Pins) call(m *jsonrpc.Message, s *Session) (Verdict, *jsonrpc.Message, 
 func (p *Pins) metadata(m *jsonrpc.Message, s *Session, f *registry.File, commandChanged bool) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
 	result := m.Root.Get("result")
 	fp := registry.Metadata(result)
-	dec := registry.Decide(s.Mode, registry.Item{Pin: f.Metadata, Fingerprint: fp, CommandChanged: commandChanged})
+	dec := registry.Decide(s.Mode, registry.Item{Pin: f.Metadata, Fingerprint: fp, CommandChanged: commandChanged, High: p.high(result)})
 	var findings []Finding
 	for _, r := range dec.Findings {
 		findings = append(findings, Finding{Analyzer: "pin", Rule: r, Severity: "medium", Location: "/metadata"})
@@ -286,4 +318,64 @@ func dedupe(s []string) []string {
 		}
 	}
 	return out
+}
+
+// Watch re-reads the pin store whenever its identity changes (checked every
+// interval), and sends notifications/tools/list_changed when an approval makes
+// a hidden tool visible (AC-14a). Under 2026-07-28 it is sent only on an open
+// subscriptions/listen stream, tagged with that stream's id. It returns when ctx ends.
+func (p *Pins) Watch(ctx context.Context, gw Gateway, interval time.Duration) {
+	last, _ := p.Store.Identity()
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		id, _ := p.Store.Identity()
+		if id == last {
+			continue
+		}
+		last = id
+		if line := p.revealed(); line != nil {
+			gw.Notify(line)
+		}
+	}
+}
+
+// revealed re-decides the hidden tools of the latest listing against the
+// store and returns the list_changed line to send, or nil.
+func (p *Pins) revealed() []byte {
+	f, err := p.Store.Load()
+	if err != nil {
+		return nil // an unreadable store reveals nothing
+	}
+	commandChanged := f.CommandDigest != "" && f.CommandDigest != p.CommandDigest
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	changed := false
+	for name, t := range p.tools {
+		if c := p.hidden[name]; c == "" || c == "pin:duplicate_name" {
+			continue
+		}
+		pin := f.Tools[name]
+		var exclude []string
+		if pin != nil {
+			exclude = pin.ExcludeFields
+		}
+		if registry.Decide(p.mode, registry.Item{Pin: pin, Fingerprint: registry.Tool(t, exclude), CommandChanged: commandChanged, High: p.high(t)}).Visible {
+			p.hidden[name], changed = "", true
+		}
+	}
+	switch {
+	case !changed:
+		return nil
+	case p.revision == "2026-07-28" && p.listen == nil:
+		return nil
+	case p.revision == "2026-07-28":
+		return []byte(`{"jsonrpc":"2.0","method":"notifications/tools/list_changed","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":` + string(jsonrpc.Serialize(p.listen)) + `}}}`)
+	}
+	return []byte(`{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}`)
 }
