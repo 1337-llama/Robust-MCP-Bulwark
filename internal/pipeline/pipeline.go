@@ -37,6 +37,7 @@ type Finding struct {
 type Session struct {
 	Mode     string // learn | warn | enforce
 	Revision string
+	Method   string // the request's method; for a response, the method it answers
 }
 
 type Interceptor interface {

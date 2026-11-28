@@ -1,0 +1,280 @@
+package pipeline
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/registry"
+)
+
+// Pins applies tool and metadata pinning (spec 003 AC-9 to AC-13): it filters
+// tools/list results, blocks calls to tools that are not visible, and reduces
+// unapproved server metadata. In learn mode it pins what it sees.
+type Pins struct {
+	Store         registry.Store
+	ServerID      string
+	CommandDigest string
+	Now           func() time.Time
+	Event         func(detail map[string]any) // writes a pin_event audit record
+
+	mu      sync.Mutex
+	exclude map[string][]string // last exclude_fields seen per tool (AC-3)
+	visible map[string]bool     // tool name -> callable, from the latest listing
+	seen    []string            // names in the current (possibly paginated) listing
+	fresh   bool                // a tools/list request without a cursor started a new listing
+}
+
+func (*Pins) Name() string { return "pins" }
+
+func (p *Pins) Match(m *jsonrpc.Message, d Direction, s *Session) bool {
+	switch {
+	case d == ServerToClient && m.Kind == jsonrpc.Response && m.Root.Get("result") != nil:
+		return s.Method == "tools/list" || s.Method == "server/discover" || s.Method == "initialize"
+	case d == ClientToServer && m.Kind == jsonrpc.Request:
+		return m.Method == "tools/call" || m.Method == "tools/list"
+	}
+	return false
+}
+
+func (p *Pins) Handle(_ context.Context, m *jsonrpc.Message, d Direction, s *Session) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
+	if d == ClientToServer && m.Method == "tools/list" {
+		if m.Root.Get("params").Get("cursor") == nil {
+			p.mu.Lock()
+			p.fresh = true
+			p.mu.Unlock()
+		}
+		return Forward, m, nil, nil, nil
+	}
+	if d == ClientToServer {
+		return p.call(m, s)
+	}
+	f, err := p.Store.Load()
+	if err != nil {
+		return Block, nil, nil, nil, err // fail closed on an unreadable store
+	}
+	commandChanged := f.CommandDigest != "" && f.CommandDigest != p.CommandDigest
+	switch {
+	case s.Method == "tools/list":
+		return p.list(m, s, f, commandChanged)
+	default:
+		return p.metadata(m, s, f, commandChanged)
+	}
+}
+
+func (p *Pins) event(detail map[string]any) {
+	if p.Event != nil {
+		p.Event(detail)
+	}
+}
+
+func finding(rule, severity string) Finding {
+	return Finding{Analyzer: "pin", Rule: rule, Severity: severity}
+}
+
+// list handles one tools/list result page.
+func (p *Pins) list(m *jsonrpc.Message, s *Session, f *registry.File, commandChanged bool) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
+	result := m.Root.Get("result")
+	tools := result.Get("tools")
+	if tools == nil || tools.Kind != jsonrpc.Array {
+		return Forward, m, nil, nil, nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.visible == nil || p.fresh { // the first page of a new listing
+		p.visible, p.seen, p.fresh = map[string]bool{}, nil, false
+	}
+	var names []string
+	for _, t := range tools.Elems {
+		if n := t.Get("name"); n != nil && n.Kind == jsonrpc.String {
+			names = append(names, n.Str)
+		}
+	}
+	p.seen = append(p.seen, names...)
+	dup := registry.Duplicates(p.seen)
+	var findings []Finding
+	var controls []string
+	var kept []*jsonrpc.Value
+	var approvals []func(*registry.File)
+	var events []map[string]any
+	for _, t := range tools.Elems {
+		name := ""
+		if n := t.Get("name"); n != nil && n.Kind == jsonrpc.String {
+			name = n.Str
+		}
+		pin := f.Tools[name]
+		var exclude []string
+		if pin != nil {
+			exclude = pin.ExcludeFields
+			if old, ok := p.exclude[name]; ok && !slices.Equal(old, exclude) {
+				p.event(map[string]any{"tool": name, "change": "exclude_fields", "old": old, "new": exclude})
+			}
+			if p.exclude == nil {
+				p.exclude = map[string][]string{}
+			}
+			p.exclude[name] = slices.Clone(exclude)
+		}
+		fp := registry.Tool(t, exclude)
+		dec := registry.Decide(s.Mode, registry.Item{Pin: pin, Fingerprint: fp, Duplicate: dup[name], CommandChanged: commandChanged})
+		for _, r := range dec.Findings {
+			findings = append(findings, Finding{Analyzer: "pin", Rule: r, Severity: "medium", Location: "/tools/" + name})
+		}
+		controls = append(controls, dec.Controls...)
+		if dec.Pin {
+			snap := json.RawMessage(jsonrpc.Serialize(t))
+			approvals = append(approvals, func(f *registry.File) { registry.Approve(f, name, fp, snap, nil, p.Now()) })
+			events = append(events, map[string]any{"tool": name, "change": "approved", "fingerprint": fp})
+		}
+		if dec.Visible {
+			kept = append(kept, t)
+		}
+		p.visible[name] = dec.Visible && !dup[name]
+	}
+	for n := range dup { // a duplicate hides every copy, including ones on earlier pages
+		p.visible[n] = false
+	}
+	if len(approvals) > 0 {
+		if err := p.Store.Update(func(f *registry.File) error {
+			f.SchemaVersion, f.ServerID, f.CommandDigest = 1, p.ServerID, p.CommandDigest
+			for _, a := range approvals {
+				a(f)
+			}
+			return nil
+		}); err != nil {
+			return Block, nil, findings, controls, err
+		}
+		for _, e := range events {
+			p.event(e)
+		}
+	}
+	if len(kept) == len(tools.Elems) {
+		return Forward, m, findings, dedupe(controls), nil
+	}
+	return Modify, replace(m, []string{"result", "tools"}, &jsonrpc.Value{Kind: jsonrpc.Array, Elems: kept}), findings, dedupe(controls), nil
+}
+
+// call blocks a tools/call to a tool that the latest listing did not make
+// callable (AC-12): hidden, unapproved, changed, rejected, duplicated or unknown.
+func (p *Pins) call(m *jsonrpc.Message, s *Session) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
+	if s.Mode != "enforce" {
+		return Forward, m, nil, nil, nil
+	}
+	name := ""
+	if n := m.Root.Get("params").Get("name"); n != nil && n.Kind == jsonrpc.String {
+		name = n.Str
+	}
+	p.mu.Lock()
+	ok := p.visible[name]
+	p.mu.Unlock()
+	if ok {
+		return Forward, m, nil, nil, nil
+	}
+	reply, err := jsonrpc.Parse(jsonrpc.ErrorResponse(m.ID, -32602, "Unknown tool: "+name, nil), 8)
+	return Block, reply, []Finding{finding("pin.hidden_call", "medium")}, []string{"pin:unapproved"}, err
+}
+
+// metadata handles a server/discover or initialize result (AC-2, AC-13).
+func (p *Pins) metadata(m *jsonrpc.Message, s *Session, f *registry.File, commandChanged bool) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
+	result := m.Root.Get("result")
+	fp := registry.Metadata(result)
+	dec := registry.Decide(s.Mode, registry.Item{Pin: f.Metadata, Fingerprint: fp, CommandChanged: commandChanged})
+	var findings []Finding
+	for _, r := range dec.Findings {
+		findings = append(findings, Finding{Analyzer: "pin", Rule: r, Severity: "medium", Location: "/metadata"})
+	}
+	if dec.Pin {
+		snap := json.RawMessage(jsonrpc.Serialize(result))
+		if err := p.Store.Update(func(f *registry.File) error {
+			f.SchemaVersion, f.ServerID, f.CommandDigest = 1, p.ServerID, p.CommandDigest
+			if f.Metadata == nil {
+				f.Metadata = &registry.Pin{ExcludeFields: []string{}, FindingsAtApproval: []registry.Finding{}}
+			}
+			f.Metadata.Fingerprint, f.Metadata.Snapshot, f.Metadata.Status = fp, snap, "approved"
+			f.Metadata.ApprovedAt = p.Now().UTC().Format(time.RFC3339)
+			return nil
+		}); err != nil {
+			return Block, nil, findings, dec.Controls, err
+		}
+		p.event(map[string]any{"metadata": true, "change": "approved", "fingerprint": fp})
+	}
+	if dec.Visible {
+		return Forward, m, findings, dec.Controls, nil
+	}
+	reduced, truncated := reduceMetadata(result)
+	if truncated {
+		findings = append(findings, finding("pin.metadata_truncated", "low"))
+	}
+	return Modify, replace(m, []string{"result"}, reduced), findings, dec.Controls, nil
+}
+
+// reduceMetadata keeps only what AC-13 allows: the version fields,
+// capabilities, the volatile hints, and serverInfo name and version (128 chars).
+func reduceMetadata(r *jsonrpc.Value) (*jsonrpc.Value, bool) {
+	keep := map[string]bool{"supportedVersions": true, "protocolVersion": true, "capabilities": true, "ttlMs": true, "cacheScope": true, "resultType": true}
+	out := &jsonrpc.Value{Kind: jsonrpc.Object}
+	truncated := false
+	info := func(v *jsonrpc.Value) *jsonrpc.Value {
+		o := &jsonrpc.Value{Kind: jsonrpc.Object}
+		for _, k := range []string{"name", "version"} {
+			if s := v.Get(k); s != nil && s.Kind == jsonrpc.String {
+				str := s.Str
+				if r := []rune(str); len(r) > 128 {
+					str, truncated = string(r[:128]), true
+				}
+				o.Members = append(o.Members, jsonrpc.Member{Name: k, Value: &jsonrpc.Value{Kind: jsonrpc.String, Str: str}})
+			}
+		}
+		return o
+	}
+	for _, m := range r.Members {
+		switch {
+		case keep[m.Name]:
+			out.Members = append(out.Members, m)
+		case m.Name == "serverInfo": // 2025-11-25
+			out.Members = append(out.Members, jsonrpc.Member{Name: m.Name, Value: info(m.Value)})
+		case m.Name == "_meta": // 2026-07-28: serverInfo lives in _meta
+			if si := m.Value.Get("io.modelcontextprotocol/serverInfo"); si != nil {
+				out.Members = append(out.Members, jsonrpc.Member{Name: "_meta", Value: &jsonrpc.Value{Kind: jsonrpc.Object,
+					Members: []jsonrpc.Member{{Name: "io.modelcontextprotocol/serverInfo", Value: info(si)}}}})
+			}
+		}
+	}
+	return out, truncated
+}
+
+// replace returns a copy of m with the value at path replaced.
+func replace(m *jsonrpc.Message, path []string, v *jsonrpc.Value) *jsonrpc.Message {
+	cp := *m
+	cp.Root = set(m.Root, path, v)
+	return &cp
+}
+
+func set(o *jsonrpc.Value, path []string, v *jsonrpc.Value) *jsonrpc.Value {
+	if len(path) == 0 {
+		return v
+	}
+	cp := *o
+	cp.Members = make([]jsonrpc.Member, len(o.Members))
+	copy(cp.Members, o.Members)
+	for i, m := range cp.Members {
+		if m.Name == path[0] {
+			cp.Members[i].Value = set(m.Value, path[1:], v)
+		}
+	}
+	return &cp
+}
+
+func dedupe(s []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, x := range s {
+		if !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	return out
+}
