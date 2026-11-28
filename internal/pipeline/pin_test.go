@@ -159,3 +159,15 @@ func findingRules(r Result) string {
 	}
 	return strings.Join(s, ",")
 }
+
+// Verifies: FR-022 (AC-12: a blocked call names the control that hid the tool)
+func TestPinsCallControl(t *testing.T) {
+	p, _ := newPins(t)
+	run(t, p, "learn", "tools/list", list2, ServerToClient)
+	run(t, p, "enforce", "tools/list", strings.Replace(list2, `"B"`, `"B2"`, 1), ServerToClient)
+	for name, want := range map[string]string{"b": "pin:changed", "zzz": "pin:unapproved"} {
+		if r := run(t, p, "enforce", "", call(name), ClientToServer); strings.Join(r.Controls, ",") != want {
+			t.Errorf("%s: %v, want %s", name, r.Controls, want)
+		}
+	}
+}

@@ -23,7 +23,7 @@ type Pins struct {
 
 	mu      sync.Mutex
 	exclude map[string][]string // last exclude_fields seen per tool (AC-3)
-	visible map[string]bool     // tool name -> callable, from the latest listing
+	hidden  map[string]string   // tool name -> "" if callable, else the control that hid it (latest listing)
 	seen    []string            // names in the current (possibly paginated) listing
 	fresh   bool                // a tools/list request without a cursor started a new listing
 }
@@ -84,8 +84,8 @@ func (p *Pins) list(m *jsonrpc.Message, s *Session, f *registry.File, commandCha
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.visible == nil || p.fresh { // the first page of a new listing
-		p.visible, p.seen, p.fresh = map[string]bool{}, nil, false
+	if p.hidden == nil || p.fresh { // the first page of a new listing
+		p.hidden, p.seen, p.fresh = map[string]string{}, nil, false
 	}
 	var names []string
 	for _, t := range tools.Elems {
@@ -131,10 +131,16 @@ func (p *Pins) list(m *jsonrpc.Message, s *Session, f *registry.File, commandCha
 		if dec.Visible {
 			kept = append(kept, t)
 		}
-		p.visible[name] = dec.Visible && !dup[name]
+		p.hidden[name] = ""
+		if !dec.Visible {
+			p.hidden[name] = "pin:unapproved"
+			if len(dec.Controls) > 0 {
+				p.hidden[name] = dec.Controls[0]
+			}
+		}
 	}
 	for n := range dup { // a duplicate hides every copy, including ones on earlier pages
-		p.visible[n] = false
+		p.hidden[n] = "pin:duplicate_name"
 	}
 	if len(approvals) > 0 {
 		if err := p.Store.Update(func(f *registry.File) error {
@@ -167,13 +173,16 @@ func (p *Pins) call(m *jsonrpc.Message, s *Session) (Verdict, *jsonrpc.Message, 
 		name = n.Str
 	}
 	p.mu.Lock()
-	ok := p.visible[name]
+	control, listed := p.hidden[name]
 	p.mu.Unlock()
-	if ok {
+	if listed && control == "" {
 		return Forward, m, nil, nil, nil
 	}
+	if !listed {
+		control = "pin:unapproved" // unknown to the latest listing
+	}
 	reply, err := jsonrpc.Parse(jsonrpc.ErrorResponse(m.ID, -32602, "Unknown tool: "+name, nil), 8)
-	return Block, reply, []Finding{finding("pin.hidden_call", "medium")}, []string{"pin:unapproved"}, err
+	return Block, reply, []Finding{finding("pin.hidden_call", "medium")}, []string{control}, err
 }
 
 // metadata handles a server/discover or initialize result (AC-2, AC-13).
