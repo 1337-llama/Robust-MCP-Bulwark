@@ -65,7 +65,7 @@ These false-positive figures come from MCPTox's clean tools only. One known case
 
 No Go or Docker needed. The demo runs the eight attacks against harmless lab servers, first directly and then through Bulwark, prints the table above, and shows the rug pull that Bulwark caught. Everything runs locally.
 
-Download the Linux x86-64 demo archive and its signed checksums from a [release](https://github.com/1337-llama/robust-mcp-bulwark/releases) (other platforms are listed there; `gh` is the GitHub CLI):
+Download the Linux x86-64 demo archive and its signed checksums from a [release](https://github.com/1337-llama/Robust-MCP-Bulwark/releases) (other platforms are listed there; `gh` is the GitHub CLI):
 
 ```bash
 VERSION=v0.1.0-rc.1
@@ -73,7 +73,7 @@ VERSION=v0.1.0-rc.1
 
 <!-- download:begin -->
 ```bash
-gh release download "$VERSION" -R 1337-llama/robust-mcp-bulwark -p "bulwark-demo_${VERSION#v}_linux_amd64.tar.gz" -p checksums.txt -p checksums.txt.sigstore.json
+gh release download "$VERSION" -R 1337-llama/Robust-MCP-Bulwark -p "bulwark-demo_${VERSION#v}_linux_amd64.tar.gz" -p checksums.txt -p checksums.txt.sigstore.json
 ```
 <!-- download:end -->
 
@@ -85,11 +85,11 @@ sha256sum --ignore-missing -c checksums.txt
 ```
 
 ```bash
-cosign verify-blob --bundle checksums.txt.sigstore.json --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity-regexp '^https://github\.com/1337-llama/robust-mcp-bulwark/\.github/workflows/release\.yml@refs/tags/v' checksums.txt
+cosign verify-blob --bundle checksums.txt.sigstore.json --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity-regexp '(?i)^https://github\.com/1337-llama/robust-mcp-bulwark/\.github/workflows/release\.yml@refs/tags/v' checksums.txt
 ```
 
 ```bash
-gh attestation verify "bulwark-demo_${VERSION#v}_linux_amd64.tar.gz" -R 1337-llama/robust-mcp-bulwark --signer-workflow 1337-llama/robust-mcp-bulwark/.github/workflows/release.yml
+gh attestation verify "bulwark-demo_${VERSION#v}_linux_amd64.tar.gz" -R 1337-llama/Robust-MCP-Bulwark --cert-identity-regex '(?i)^https://github\.com/1337-llama/robust-mcp-bulwark/\.github/workflows/release\.yml@refs/tags/v'
 ```
 
 ```bash
@@ -101,7 +101,7 @@ tar -xzf "bulwark-demo_${VERSION#v}_linux_amd64.tar.gz"
 ```
 <!-- quickstart:end -->
 
-On macOS, use `shasum -a 256 --ignore-missing -c checksums.txt` for the first check. From a clone with Go 1.27, `make demo` runs the same demo.
+The identity check ignores case, because the repository's name changed case after v0.1.0-rc.1 was signed. On macOS, use `shasum -a 256 --ignore-missing -c checksums.txt` for the first check. From a clone with Go 1.27, `make demo` runs the same demo.
 
 ## Try it (from source)
 

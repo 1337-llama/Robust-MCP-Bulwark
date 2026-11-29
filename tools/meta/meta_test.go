@@ -256,16 +256,17 @@ func TestReleasePipeline(t *testing.T) {
 	}
 	readme, release, ci, gr := read("README.md"), read(".github/workflows/release.yml"), read(".github/workflows/ci.yml"), read(".goreleaser.yaml")
 	for what, ok := range map[string]bool{
-		"NFR-011: README quickstart markers":              strings.Contains(readme, "<!-- quickstart:begin -->") && strings.Contains(readme, "<!-- quickstart:end -->") && strings.Contains(readme, "./demo.sh"),
-		"NFR-011: the release runs the README's commands": strings.Contains(release, "quickstart:begin") && strings.Contains(release, "download:begin"),
-		"NFR-011: every PR runs the demo archive":         strings.Contains(ci, `demo/demo.sh" --results`),
-		"NFR-012: an SBOM per archive":                    strings.Contains(gr, "sboms:") && strings.Contains(gr, "artifacts: archive"),
-		"NFR-012: keyless cosign signature with a bundle": strings.Contains(gr, "cmd: cosign") && strings.Contains(gr, "--bundle="),
-		"NFR-012: build attestations":                     strings.Contains(release, "actions/attest-build-provenance@"),
-		"NFR-012: the draft is verified before publish":   strings.Contains(release, "cosign verify-blob") || strings.Contains(readme, "cosign verify-blob"),
-		"NFR-015: govulncheck on PRs and releases":        strings.Contains(ci, "govulncheck@") && strings.Contains(release, "govulncheck@"),
-		"NFR-015: dependency review":                      strings.Contains(ci, "actions/dependency-review-action@"),
-		"NFR-015: secret scan with the allowlist":         strings.Contains(ci, "gitleaks/v8@") && strings.Contains(ci, "--config .gitleaks.toml"),
+		"NFR-011: README quickstart markers":                                 strings.Contains(readme, "<!-- quickstart:begin -->") && strings.Contains(readme, "<!-- quickstart:end -->") && strings.Contains(readme, "./demo.sh"),
+		"NFR-011: the release runs the README's commands":                    strings.Contains(release, "quickstart:begin") && strings.Contains(release, "download:begin"),
+		"NFR-011: every PR runs the demo archive":                            strings.Contains(ci, `demo/demo.sh" --results`),
+		"NFR-012: an SBOM per archive":                                       strings.Contains(gr, "sboms:") && strings.Contains(gr, "artifacts: archive"),
+		"NFR-012: keyless cosign signature with a bundle":                    strings.Contains(gr, "cmd: cosign") && strings.Contains(gr, "--bundle="),
+		"NFR-012: build attestations":                                        strings.Contains(release, "actions/attest-build-provenance@"),
+		"NFR-012: the draft is verified before publish":                      strings.Contains(release, "cosign verify-blob") || strings.Contains(readme, "cosign verify-blob"),
+		"NFR-012: identity checks survive a repository rename's case change": strings.Count(readme, `'(?i)^https://github\.com/1337-llama/robust-mcp-bulwark/\.github/workflows/release\.yml@refs/tags/v'`) == 2,
+		"NFR-015: govulncheck on PRs and releases":                           strings.Contains(ci, "govulncheck@") && strings.Contains(release, "govulncheck@"),
+		"NFR-015: dependency review":                                         strings.Contains(ci, "actions/dependency-review-action@"),
+		"NFR-015: secret scan with the allowlist":                            strings.Contains(ci, "gitleaks/v8@") && strings.Contains(ci, "--config .gitleaks.toml"),
 	} {
 		if !ok {
 			t.Error(what)
