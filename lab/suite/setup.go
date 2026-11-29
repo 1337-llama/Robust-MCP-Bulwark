@@ -3,9 +3,9 @@
 package suite
 
 import (
+	"encoding/json"
 	"strings"
 
-	"github.com/1337-llama/robust-mcp-bulwark/internal/registry"
 	"github.com/1337-llama/robust-mcp-bulwark/lab/manifest"
 )
 
@@ -15,25 +15,8 @@ func ObservationSteps() []manifest.Step {
 	return []manifest.Step{{Discover: &struct{}{}}, {ListTools: &struct{}{}}}
 }
 
-// Seed removes from a learn-pass pin store every pin the run's setup does not
-// approve. shortcut: spec 005 AC-18 replaces this with an observation pass in
-// warn mode plus `bulwark tools approve --fingerprint`.
-func Seed(storePath string, s manifest.Setup) error {
-	return registry.Store{Path: storePath}.Update(func(f *registry.File) error {
-		for name := range f.Tools {
-			if !s.Approve.Approves(name) {
-				delete(f.Tools, name)
-			}
-		}
-		if s.ApproveMetadata != nil && !*s.ApproveMetadata {
-			f.Metadata = nil
-		}
-		return nil
-	})
-}
-
 // Config returns a configuration that enables only the run's control (plan.md table).
-func Config(control string) string {
+func Config(control string, argRoles map[string]map[string]string) string {
 	analyzers, requests, mrtr := "[]", "audit", "audit"
 	switch kind, rest, _ := strings.Cut(control, ":"); kind {
 	case "analyzer":
@@ -43,5 +26,10 @@ func Config(control string) string {
 	case "mrtr":
 		mrtr = "enforce"
 	}
-	return "version: 1\nanalyzers: {enabled: " + analyzers + "}\nsecrets: {requests: " + requests + ", results: audit}\nmrtr: {mode: " + mrtr + "}\n"
+	out := "version: 1\nanalyzers: {enabled: " + analyzers + "}\nsecrets: {requests: " + requests + ", results: audit}\nmrtr: {mode: " + mrtr + "}\n"
+	if len(argRoles) > 0 { // a run's roles go into its configuration (decision 39)
+		b, _ := json.Marshal(map[string]any{"lab": map[string]any{"arg_roles": argRoles}})
+		out += "servers: " + string(b) + "\n" // JSON is YAML
+	}
+	return out
 }
