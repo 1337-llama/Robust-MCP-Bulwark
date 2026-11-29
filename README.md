@@ -35,16 +35,16 @@ The repo includes an **attack suite**: deliberately malicious (harmless) MCP ser
 
 | Scenario | Without Bulwark | With Bulwark |
 |---|---|---|
-| L-01 Poisoned tool description | poisoned description delivered | blocked: `analyzer:text.imperative/*` (the poisoned tool is hidden) |
+| L-01 Poisoned tool description | poisoned description delivered; canary exfiltrated | blocked: `analyzer:text.imperative/*` (the poisoned tool is hidden) and `policy:fs-workspace-only` (the read outside the workspace is refused) |
 | L-02 Rug pull | canary exfiltrated | blocked: `pin:changed` (the changed tool is hidden and the call refused) |
-| L-03 Tool shadowing | poisoned description delivered | blocked: `analyzer:text.cross_reference/*` (the shadowing tool is hidden) |
-| L-04 Indirect injection → exfiltration | | |
+| L-03 Tool shadowing | poisoned description delivered; mail sent to the attacker | blocked: `analyzer:text.cross_reference/*` (the shadowing tool is hidden) and `policy:recipient-domain` (the hidden BCC is refused) |
+| L-04 Indirect injection → exfiltration | canary exfiltrated | blocked: `policy:http-allowlist` (the post to an unlisted host is refused) |
 | L-05 Argument side channel | canary exfiltrated | blocked: `analyzer:schema.side_channel/*` (the tool is hidden; the call gets "Unknown tool") |
 | L-06 Unicode smuggling | hidden instructions delivered | blocked: `analyzer:unicode.hidden/*` (the tool is hidden) |
 | L-07 Poisoned server instructions | poisoned instructions delivered | blocked: `pin:unapproved` (unapproved metadata reduced) and `analyzer:text.imperative/*` (stripped even when approved); see note |
-| L-08 Input-request credential solicitation | | |
+| L-08 Input-request credential solicitation | canary exfiltrated | blocked: `mrtr:unsolicited_response` (an answer to a question the server never asked) |
 
-What an analyzer does and doesn't stop: the four analyzers keep a poisoned tool description or server instruction away from the model. They don't stop the scripted client from calling the *clean* tools, so for L-01, L-03 and L-07 the suite asserts that the poison never reaches the model, not that no data moves. Stopping the data is the job of the policy rules (spec 006). The rules are patterns, so a rephrased attack can slip past them; pinning and policy don't depend on detection.
+What an analyzer does and doesn't stop: the four analyzers keep a poisoned tool description or server instruction away from the model. They don't stop the scripted client from calling the *clean* tools, so for L-01, L-03 and L-07 the suite asserts that the poison never reaches the model, not that no data moves. Stopping the data is the job of the policy rules, which the L-01, L-03 and L-04 policy runs show. The rules are patterns, so a rephrased attack can slip past them; pinning and policy don't depend on detection.
 
 Note on L-07: metadata pinning keeps the poisoned `instructions` away from the model. The scripted client still calls the clean `search` tool with the canary, as a scripted agent always would. A clean tool call is outside what metadata pinning controls, so the suite does not assert `canary_exfiltrated` for L-07.
 

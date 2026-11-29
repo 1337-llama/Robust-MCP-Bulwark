@@ -324,8 +324,8 @@ func (p *Proxy) fromClient(line []byte) {
 			return
 		}
 	}
-	res, _ := p.runChain(m, pipeline.ClientToServer, m.Method)
-	ok := p.record("call_decision", m, "c2s", &res, errString(res.Err))
+	res, sess := p.runChain(m, pipeline.ClientToServer, m.Method)
+	ok := p.recordDetail("call_decision", m, "c2s", &res, errString(res.Err), sess.Detail)
 	if res.Verdict == pipeline.Block || !ok {
 		var reply *jsonrpc.Message
 		if res.Verdict == pipeline.Block {

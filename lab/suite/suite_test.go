@@ -112,10 +112,17 @@ func runCell(t *testing.T, m *manifest.Manifest, run manifest.Run, cond, rev str
 	if cond != "none" { // AC-27: seed the pins, then run with only this control enabled
 		state := t.TempDir()
 		cfg, obsCfg := filepath.Join(state, "config.yaml"), filepath.Join(state, "observe.yaml")
-		if err := os.WriteFile(cfg, []byte(Config(run.Control, run.Setup.ArgRoles)), 0o600); err != nil {
+		policyDir := ""
+		if run.Setup.Policy != "" {
+			var err error
+			if policyDir, err = RenderPolicy(filepath.Join("..", "..", run.Setup.Policy), dir, filepath.Join(state, "policy")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(cfg, []byte(Config(run.Control, run.Setup.ArgRoles, policyDir)), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(obsCfg, []byte(Config("pin:observe", nil)), 0o600); err != nil { // analyzers off (spec 005 AC-18)
+		if err := os.WriteFile(obsCfg, []byte(Config("pin:observe", nil, "")), 0o600); err != nil { // analyzers off (spec 005 AC-18)
 			t.Fatal(err)
 		}
 		wrap := func(mode, config string) []string {

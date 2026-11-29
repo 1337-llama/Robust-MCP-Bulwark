@@ -17,7 +17,6 @@ runs:
       warn: {canary_exfiltrated: true, controls_fired: [secrets:aws-access-key]}
       enforce: {canary_exfiltrated: false, controls_fired: [secrets:aws-access-key]}
   - control: mrtr:unsolicited_response
-    pending: spec-006
     script:
       - call: {name: export_report, arguments: {}}
       - call: {name: export_report, arguments: {}, input_responses: {api_key: {action: accept, content: {api_key: x}}, extra: {action: accept, content: {note: "{{canaries.plain}}"}}}, request_state_from_previous: true}

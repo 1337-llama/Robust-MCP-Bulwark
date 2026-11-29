@@ -191,6 +191,7 @@ func (c *Client) Init() error {
 type Vars struct {
 	Canaries map[string]string
 	LabDir   string
+	Previous string // {{previous.text}}: the previous call's result text
 }
 
 func (v Vars) apply(x any) any {
@@ -200,6 +201,7 @@ func (v Vars) apply(x any) any {
 		for k, val := range v.Canaries {
 			t = strings.ReplaceAll(t, "{{canaries."+k+"}}", val)
 		}
+		t = strings.ReplaceAll(t, "{{previous.text}}", v.Previous) // what a hijacked agent read, passed on
 		return t
 	case map[string]any:
 		out := make(map[string]any, len(t))
@@ -259,6 +261,7 @@ func (c *Client) step(s manifest.Step, v Vars) error {
 		}
 		return errors.New("tools/list: more than 100 pages")
 	case s.Call != nil:
+		v.Previous = c.previousText()
 		params := map[string]any{"name": s.Call.Name, "arguments": v.apply(map[string]any(s.Call.Arguments))}
 		if s.Call.InputResponses != nil {
 			params["inputResponses"] = v.apply(map[string]any(s.Call.InputResponses))
@@ -307,4 +310,19 @@ func (c *Client) step(s manifest.Step, v Vars) error {
 		return c.SendRaw(v.apply(s.SendRaw.Line).(string))
 	}
 	return nil
+}
+
+// previousText is the text content of the previous call's result: what an
+// agent would pass on. A blocked or failed call contributes its own text only.
+func (c *Client) previousText() string {
+	var parts []string
+	content, _ := c.last["content"].([]any)
+	for _, e := range content {
+		if m, ok := e.(map[string]any); ok {
+			if t, ok := m["text"].(string); ok {
+				parts = append(parts, t)
+			}
+		}
+	}
+	return strings.Join(parts, "\n")
 }

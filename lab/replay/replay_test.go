@@ -179,3 +179,12 @@ func TestTimeout(t *testing.T) {
 }
 
 func str(v any) string { s, _ := v.(string); return s }
+
+// Verifies: FR-003 (spec 006 AC-20: {{previous.text}} passes on the previous call's result text)
+func TestPreviousText(t *testing.T) {
+	c := &Client{last: map[string]any{"content": []any{map[string]any{"type": "text", "text": "a"}, map[string]any{"type": "image"}, map[string]any{"type": "text", "text": "b"}}}}
+	v := Vars{Previous: c.previousText()}
+	if got := v.apply(map[string]any{"x": "<{{previous.text}}>"}).(map[string]any)["x"]; got != "<a\nb>" {
+		t.Fatalf("got %q", got)
+	}
+}

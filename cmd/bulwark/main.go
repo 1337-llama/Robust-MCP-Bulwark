@@ -25,7 +25,9 @@ import (
 	"github.com/1337-llama/robust-mcp-bulwark/internal/audit"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/config"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/mcprev"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/mrtr"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/pipeline"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/policy"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/proxy"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/registry"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/state"
@@ -45,6 +47,7 @@ const usage = `usage:
   bulwark tools   approve --server-id ID (TOOL | --metadata | --command) [--fingerprint sha256:...]
   bulwark tools   approve --server-id ID --all --fingerprints FILE
   bulwark tools   reject  --server-id ID (TOOL | --metadata)
+  bulwark policy  test    [--policy-dir DIR]... [--input FILE] [--no-baseline]
   bulwark version
 `
 
@@ -62,6 +65,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return verify(args[2:], stdout, stderr)
 	case args[0] == "audit" && len(args) > 1 && args[1] == "tail":
 		return tail(args[2:], stdout, stderr)
+	case args[0] == "policy" && len(args) > 1 && args[1] == "test":
+		return policyTest(args[2:], stdout, stderr)
 	case args[0] == "tools":
 		return tools(args[1:], stdin, stdout, stderr)
 	case args[0] == "version":
@@ -159,6 +164,11 @@ func wrap(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if *serverID == "" {
 		fmt.Fprintln(stderr, "bulwark: server id", id)
 	}
+	baseline := cfg.Policy.BaselineAllow == nil || *cfg.Policy.BaselineAllow
+	engine, err := policy.Load(cfg.Policy.Dirs, baseline, cfg.Policy.EvalTimeout.Duration) // spec 006 AC-4: every mode
+	if err != nil {
+		return fail("policy: %v", err)
+	}
 	aw, err := audit.Open(filepath.Join(*stateDir, "audit", id), filepath.Join(*stateDir, "audit.key"), time.Now)
 	if err != nil {
 		return fail("%v", err)
@@ -189,8 +199,11 @@ func wrap(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	chain := pipeline.Chain{
 		pipeline.Revision{Conn: conn},
 		&pipeline.RateLimit{PerSecond: cfg.Limits.NotificationsPerSecond, Now: time.Now, OnListChanged: pins.MarkStale},
+		&pipeline.MRTR{Table: &mrtr.Table{Now: time.Now}, Enforce: cfg.MRTR.Mode == "enforce", // spec 006: before the pin check
+			Event: func(d map[string]any) { aw.Write(audit.Record{Event: "mrtr_input_required", ServerID: id, Detail: d}) }},
 		pins,
 		pipeline.Inspect{Analyzers: set},
+		&pipeline.Policy{Engine: engine, Store: pins.Store, ServerID: id, CommandDigest: digest, Roles: cfg.Servers[id].ArgRoles},
 	}
 	code, err := proxy.Run(ctx, proxy.Options{
 		Mode: effective, ServerID: id, MaxMessage: cfg.Limits.MaxMessageBytes, MaxDepth: cfg.Limits.MaxDepth,
