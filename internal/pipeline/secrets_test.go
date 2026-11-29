@@ -36,13 +36,21 @@ func TestSecretsRequests(t *testing.T) {
 	if r.Verdict != Block || strings.Join(r.Controls, ",") != "secrets:aws-access-key" || !strings.Contains(string(jsonrpc.Serialize(r.Msg.Root)), `Blocked by MCP Bulwark (secrets:aws-access-key)`) {
 		t.Fatalf("deny: %+v", r)
 	}
-	if locs(r) != "aws-access-key@/params/arguments/opts/note aws-access-key@/params/arguments/AKIAEXAMPLECANARYLDZ aws-access-key@/params/arguments/AKIAIOSFODNN7EXAMPLE" {
+	if locs(r) != "aws-access-key@/params/arguments/opts/note aws-access-key@/params/arguments/[REDACTED:aws-access-key] aws-access-key@/params/arguments/[REDACTED:aws-access-key]" {
 		t.Errorf("locations (the \\u escape can't hide it; keys count): %s", locs(r))
 	}
 	for _, f := range r.Findings {
-		if strings.Contains(f.Excerpt, "AKIA") {
-			t.Errorf("an excerpt holds the secret: %q", f.Excerpt) // AC-8
+		if strings.Contains(f.Excerpt, "AKIA") || strings.Contains(f.Location, "AKIA") {
+			t.Errorf("a finding holds the secret: %+v", f) // AC-8
 		}
+	}
+	bin := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"t","arguments":{"blob":"` + key + `","x":{"type":"image","data":"` + key + `"}}}}`
+	if r := sec(t, deny, "enforce", "tools/call", bin, ClientToServer); r.Verdict != Block || len(r.Findings) != 2 {
+		t.Fatalf("a request's blob and image data are scanned: the agent controls them: %+v", r)
+	}
+	clash := `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"t","arguments":{"[REDACTED:aws-access-key:1]":0,"` + key + `":1}}}`
+	if out := string(jsonrpc.Serialize(sec(t, &Secrets{Requests: "redact"}, "enforce", "tools/call", clash, ClientToServer).Msg.Root)); !strings.Contains(out, `"[REDACTED:aws-access-key:1]":0,"[REDACTED:aws-access-key:2]":1`) {
+		t.Fatalf("the counter skips a key the object already has: %s", out)
 	}
 	red := sec(t, &Secrets{Requests: "redact"}, "enforce", "tools/call", call, ClientToServer)
 	out := string(jsonrpc.Serialize(red.Msg.Root))

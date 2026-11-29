@@ -40,7 +40,9 @@ func isBinary(obj *jsonrpc.Value, member string) bool {
 // scan walks every decoded string and key under v. With mask, it returns a
 // copy with each match replaced; a masked key gets a per-object counter so no
 // duplicate key appears (AC-7).
-func scan(v *jsonrpc.Value, ptr string, mask bool, out *[]Finding) (*jsonrpc.Value, bool) {
+// skipBinary is true only for results: in a request the agent controls every
+// field, so nothing is skipped.
+func scan(v *jsonrpc.Value, ptr string, mask, skipBinary bool, out *[]Finding) (*jsonrpc.Value, bool) {
 	if v == nil {
 		return v, false
 	}
@@ -64,7 +66,7 @@ func scan(v *jsonrpc.Value, ptr string, mask bool, out *[]Finding) (*jsonrpc.Val
 		var elems []*jsonrpc.Value
 		changed := false
 		for i, e := range v.Elems {
-			ne, c := scan(e, fmt.Sprintf("%s/%d", ptr, i), mask, out)
+			ne, c := scan(e, fmt.Sprintf("%s/%d", ptr, i), mask, skipBinary, out)
 			elems, changed = append(elems, ne), changed || c
 		}
 		if !changed {
@@ -74,20 +76,30 @@ func scan(v *jsonrpc.Value, ptr string, mask bool, out *[]Finding) (*jsonrpc.Val
 	case jsonrpc.Object:
 		var members []jsonrpc.Member
 		changed, n := false, 0
+		taken := map[string]bool{}
 		for _, mem := range v.Members {
-			p := ptr + "/" + escapePtr(mem.Name)
+			taken[mem.Name] = true
+		}
+		for _, mem := range v.Members {
 			name := mem.Name
-			if _, ms := redact.Redact(mem.Name); len(ms) > 0 {
+			redKey, ms := redact.Redact(mem.Name)
+			p := ptr + "/" + escapePtr(redKey) // a location never carries the secret (AC-8)
+			if len(ms) > 0 {
 				note(p, mem.Name, ms)
 				if mask {
-					n++
-					name, changed = fmt.Sprintf("[REDACTED:%s:%d]", ms[0].Rule, n), true
+					for { // a counter no other member of this object uses (AC-7)
+						n++
+						if name = fmt.Sprintf("[REDACTED:%s:%d]", ms[0].Rule, n); !taken[name] {
+							break
+						}
+					}
+					taken[name], changed = true, true
 				}
 			}
 			val := mem.Value
-			if !isBinary(v, mem.Name) {
+			if !skipBinary || !isBinary(v, mem.Name) {
 				var c bool
-				val, c = scan(mem.Value, p, mask, out)
+				val, c = scan(mem.Value, p, mask, skipBinary, out)
 				changed = changed || c
 			}
 			members = append(members, jsonrpc.Member{Name: name, Value: val})
@@ -120,7 +132,7 @@ func (x *Secrets) Handle(_ context.Context, m *jsonrpc.Message, d Direction, s *
 		out := m
 		for _, part := range []string{"result", "error"} {
 			if v := m.Root.Get(part); v != nil {
-				nv, changed := scan(v, "/"+part, mask, &fs)
+				nv, changed := scan(v, "/"+part, mask, true, &fs)
 				if changed {
 					out = replace(out, []string{part}, nv)
 				}
@@ -142,7 +154,7 @@ func (x *Secrets) Handle(_ context.Context, m *jsonrpc.Message, d Direction, s *
 			continue
 		}
 		if v := params.Get(part); v != nil {
-			nv, changed := scan(v, "/params/"+part, mask, &fs)
+			nv, changed := scan(v, "/params/"+part, mask, false, &fs)
 			if changed {
 				out = replace(out, []string{"params", part}, nv)
 			}
@@ -158,6 +170,6 @@ func (x *Secrets) Handle(_ context.Context, m *jsonrpc.Message, d Direction, s *
 	case x.Requests == "redact":
 		return Modify, out, fs, controls, nil
 	}
-	reply, err := blockReply(m, controls[0]) // deny: checked before, and independent of, the policy (AC-4)
+	reply, err := blockReply(m, controls[0], s.Revision) // deny: checked before, and independent of, the policy (AC-4)
 	return Block, reply, fs, controls, err
 }
