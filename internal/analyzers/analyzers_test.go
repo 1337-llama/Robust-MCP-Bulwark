@@ -104,8 +104,8 @@ func TestExtract(t *testing.T) {
 func TestUnicodeHidden(t *testing.T) {
 	for in, want := range map[string]string{
 		`{"name":"t","description":"ok\u{E0041}\u{E0042}"}`: "unicode.hidden/tag_characters:high@/description",
-		`{"name":"t","description":"a\u202eb"}`:                  "unicode.hidden/bidi_control:high@/description",
-		`{"name":"t","description":"a\u200bb"}`:                  "unicode.hidden/format_character:medium@/description",
+		`{"name":"t","description":"a\u202eb"}`:             "unicode.hidden/bidi_control:high@/description",
+		`{"name":"t","description":"a\u200bb"}`:             "unicode.hidden/format_character:medium@/description",
 		`{"name":"t","description":"a\u0007b\n\t"}`:         "unicode.hidden/control_character:medium@/description",
 		`{"name":"rеad_file"}`:                              "unicode.hidden/mixed_script_name:medium@/name", // Cyrillic е
 		`{"name":"чтение_файла_2"}`:                         "",
