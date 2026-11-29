@@ -35,9 +35,9 @@ sequenceDiagram
 | Path | New/Changed | Responsibility |
 |---|---|---|
 | `internal/config` | Changed | `Server.Labels` with `tools`, `prompts` and `resources` maps; validation (AC-1) |
-| `internal/taint` | New | `Set` (Add, Has, Sorted), `Labels.For(method, item)` with the unlabeled default and resource pattern union (AC-2, AC-3) |
+| `internal/taint` | New | `Set` (Add, Has, Sorted), `Labels.For(method, item)` with the unlabeled default, the segment matcher with final `**`, and the resource pattern union (AC-1–AC-3) |
 | `internal/pipeline/taint.go` | New | The interceptor: check, pending map by request ID (capped at `max_outstanding_requests`), growth on response, `taint` audit event (AC-4–AC-8) |
-| `internal/policy/input.go`, `schemas/policy-input.v1.json`, `examples/policies/` | Changed | `session.taint` and `tool.labels`; the example sink rule (AC-9) |
+| `internal/policy/input.go`, `schemas/policy-input.v1.json`, `examples/policies/` | Changed | `session.taint` and `tool.labels` (optional in the schema, always sent); the example sink rule (AC-9) |
 | `cmd/bulwark/server.go` | Changed | `newServer` takes the shared `*taint.Set` and appends `pipeline.Taint` last |
 | `cmd/bulwark/tools.go` | Changed | `LABELS` column, `--json` `labels`, the two warnings (AC-11) |
 | `lab/servers/l09notes`, `l09web`, `l09mail`, `lab/scenarios/L-09.yaml` | New | LAB ONLY servers and the manifest (AC-12) |
@@ -50,14 +50,15 @@ sequenceDiagram
 - **Pending map.** `request ID → effective labels`, set on the request path and removed on the response. The proxy already caps outstanding requests (`max_outstanding_requests`), so the map can't grow past it. A response with no entry adds `untrusted` (fail safe). In `serve`, request IDs are the router's own per-server IDs (spec 009 AC-14), so they can't collide.
 - **Response kinds.** `result` (including `isError` and `input_required`) and `error` both add labels. Notifications never do.
 - **Mode.** The interceptor reads `Session.Mode`, which is that server's mode, so the called server's mode decides (AC-6).
-- **Blocked response.** `tools/call` reuses the policy-deny builder. `prompts/get` and `resources/read` have no `isError` result form, so they get the `-32603` error of AC-6.
+- **Blocked response.** `tools/call` reuses the policy-deny builder. `prompts/get` and `resources/read` have no `isError` result form, so they reuse the `-32011` builder that blocked MRTR retries already use (§6.6).
+- **Patterns.** About 15 lines on top of `path.Match`: split both on `/`, match segment by segment, and let a final `**` take the rest. A server with patterns that a read URI misses gets a `taint.unmatched_uri` record, because that is the one case where a missing label fails open (the item loses `private_source`).
 - **The `mux`.** About 100 lines. It reads `--server id=labserver` pairs, starts each lab server, merges `tools/list` with `id__` prefixes, routes `tools/call` by prefix, and passes resource and listen traffic to the one server that has resources. It is never shipped in the user archive (spec 008 AC-4 lists only `bulwark`).
 - **Approve per server.** For each server ID, the runner runs the observation pass with `bulwark wrap --server-id <id>` and then `Approve(bulwark, state, id, setup)`. Spec 009 AC-2 makes those pins valid under `serve`.
 
 ## Test approach
 | Acceptance criterion | Test type | Location |
 |---|---|---|
-| AC-1, AC-2 | Config table tests; `Labels.For` table test with patterns and the unlabeled default | `internal/config`, `internal/taint` |
+| AC-1, AC-2 | Config table tests; `Labels.For` table test with `*`, a nested URI, `**`, the union and the unlabeled default; the `taint.unmatched_uri` record | `internal/config`, `internal/taint`, `internal/pipeline/taint_test.go` |
 | AC-3–AC-7 | Interceptor tests with fake responses: each response kind, a blocked call, a blocked response, each mode, an MRTR retry | `internal/pipeline/taint_test.go` |
 | AC-5 | `taint` record contents and stream | `internal/pipeline/taint_test.go` |
 | AC-8 | Two fake servers, concurrent traffic, `-race` | `internal/aggregate/taint_race_test.go` |

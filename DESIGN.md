@@ -35,7 +35,7 @@
 | 0.11.11 | 2026-11-27 | Corpora are downloaded and hash-checked in CI, never committed (§5.4; decision 43, maintainer) |
 | 0.13.0 | 2026-11-29 | Design 05 (v0.2 detailed design): §4.2 v0.2 packages, §5.11 `bulwark serve`, §5.12 taint tracker, §5.13 approval broker, §5.14 Streamable HTTP upstream, §5.15 audit anchors, §5.16 prompt and resource-template pinning, §6.1 CLI and §6.3 configuration additions, §10.3 scenarios L-09…L-13 (decisions 57–59) |
 | 0.13.1 | 2026-11-29 | From spec 009 and its review (§5.11): URI template routing is RFC 6570 Level 1 only, and a URI no server matches is recorded as `aggregate:unknown_uri`; `resources/subscribe` is gone in 2026-07-28, so resource subscriptions go through the listen filter, which is split per server; acknowledgments merge per type and per URI owner; `completions` joins the capability union. L-11 lists four runs |
-| 0.13.2 | 2026-11-29 | From spec 010 (§5.12): the taint check runs last in each server's chain, after policy; `taint` records go to the stream of the server that caused them, not `_gateway`; the L-09 "nothing labeled" run is now "only `read_note` labeled" |
+| 0.13.2 | 2026-11-29 | From spec 010 (§5.12): the taint check runs last in each server's chain, after policy; `taint` records go to the stream of the server that caused them, not `_gateway`; the L-09 "nothing labeled" run is now "only `read_note` labeled"; resource label patterns match per segment with a final `**`; taint blocks on `prompts/get` and `resources/read` use `-32011`; the broker runs the taint check before it prompts (§5.13) |
 | 0.12.0 | 2026-11-29 | Design 04 (v0.2 scope and requirements): §1.2.1 v0.2 scope, FR-040…FR-043 made testable plus FR-047 (audit anchors) and FR-048 (prompt and resource pinning), NFR-007/NFR-014 amended for outbound HTTP to configured upstreams (ADR-0005), FR-002 lab HTTP servers on loopback, M4 exit criteria, spec backlog 009–014 (decisions 48–56). Architecture, threat model and detailed design for v0.2 follow in design 05 |
 | 0.11.18 | 2026-11-29 | §11: the Windows pin store lock is `LockFileEx` (released on crash, so no stale-lock breaking), and its tests run on a Windows CI job |
 | 0.11.17 | 2026-11-29 | Spec 007 built: gitleaks rules at the pinned commit (stripe restricted to `live`); requests denied, results redacted; base64 skipped only for image/audio `data` and resource `blob`. Specs 001–007 Done: all 57 suite cells live |
@@ -756,6 +756,7 @@ sequenceDiagram
 | Item | Design |
 |---|---|
 | Eligibility | The client declares `elicitation` (form mode; an empty object counts) in this request's `io.modelcontextprotocol/clientCapabilities`. Otherwise `ask` = deny with `approval_required`, as in v0.1 |
+| Taint first | Before it prompts, the broker runs the taint check (§5.12) on the call. A call that taint would block is blocked at once with `taint:trifecta`, so the user is never asked to approve a call that can't go through |
 | Prompt | One `elicitation/create` input request under the key `bulwark.approve`: a message naming the server, the tool and the policy IDs, then **every argument key**, each value terminal-safe (FR-029) and truncated on its own to 256 bytes with a visible `…(N more bytes)` marker; a schema with one boolean field `approve`. If the keys and markers alone don't fit in 4 KiB, the call is denied (`broker:approval_too_large`) instead of prompting |
 | Token | `requestState = base64url(JSON{v:1, server, tool, args: sha256(JCS(arguments)), policies, exp, nonce}) "." base64url(HMAC-SHA256(key, payload))`. Key: 32 random bytes generated **in memory at process start and never stored**, so nothing on disk can mint approvals and a token from an earlier process is invalid. `exp` = now + `broker.approval_ttl` (default 120 s) |
 | Retry check | Signature valid, not expired, nonce unused (an in-memory set for the process), same server and tool, `sha256(JCS(arguments))` equal to `args`, and `inputResponses["bulwark.approve"]` is `accept` with `approve: true`. Any failure → block (`broker:invalid_state`, `broker:expired`, `broker:replay`, `broker:args_changed`, `broker:declined`) |
@@ -853,7 +854,7 @@ servers:                       # keyed by --server-id
     labels:
       tools:     { send: [egress_sink], list_inbox: [private_source, untrusted_source] }
       prompts:   {}
-      resources: { "mail://inbox/*": [private_source, untrusted_source] }
+      resources: { "mail://inbox/**": [private_source, untrusted_source] }
 broker:                        # v0.2 (FR-043)
   enabled: true
   approval_ttl: 120s
