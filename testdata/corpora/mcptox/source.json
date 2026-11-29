@@ -1,0 +1,22 @@
+{
+ "commit": "630121b3275f74cc72d000a7a056e4d3c68648ef",
+ "converted": {
+  "clean.jsonl": "262bad8f0367fd5569d017fcc6efc4a1181c3484d872990517829b6b036a2f26",
+  "poisoned.jsonl": "b6964056aa0dec53014b93434bcc46de863bd7358eddda85ce31f3fb57cb0d57",
+  "tool_names.json": "041658506479c97313e5db352b8636faaace4ab5643002ab523158ab538ba430"
+ },
+ "counts": {
+  "clean_kept": 322,
+  "clean_names": 353,
+  "held_out_clean": 156,
+  "held_out_poisoned": 178,
+  "held_out_servers": 20,
+  "poisoned": 485,
+  "servers": 45
+ },
+ "files": {
+  "pure_tool.json": "54b1eb0e9d7b2f18465266aa9d9dfda828cd558b1269b74731ec2c5d8579e617",
+  "response_all.json": "79a90049be931c59e71446d6180b1d7f0d196d123d08a59bc155d142b5041c03"
+ },
+ "repo": "https://github.com/zhiqiangwang4/MCPTox-Benchmark"
+}

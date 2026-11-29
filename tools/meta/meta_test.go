@@ -147,3 +147,14 @@ func TestFrozen(t *testing.T) {
 		t.Error("both in one PR must fail")
 	}
 }
+
+// Verifies: FR-006 (spec 004 AC-19: changing the corpus baseline needs a baseline-change: line)
+func TestBaselineChange(t *testing.T) {
+	b := []string{"testdata/corpora/baseline.json"}
+	if baselineChange([]string{"README.md"}, "") != "" || baselineChange(b, "fix\n\nbaseline-change: new rule for X\n") != "" {
+		t.Error("allowed changes rejected")
+	}
+	if baselineChange(b, "just rules") == "" || baselineChange(b, "baseline-change:") == "" {
+		t.Error("a baseline change needs a reason")
+	}
+}

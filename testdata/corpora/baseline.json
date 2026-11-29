@@ -1,0 +1,16 @@
+{
+ "held_out_points": {
+  "detection": 151,
+  "false_positive_high": 0,
+  "false_positive_medium": 5,
+  "hide": 144,
+  "schema.side_channel/false_positive_medium": 5,
+  "text.cross_reference/detection": 144,
+  "text.cross_reference/false_positive_medium": 0,
+  "text.imperative/detection": 151,
+  "text.imperative/false_positive_medium": 0,
+  "unicode.hidden/detection": 0,
+  "unicode.hidden/false_positive_medium": 0
+ },
+ "source_commit": "630121b3275f74cc72d000a7a056e4d3c68648ef"
+}

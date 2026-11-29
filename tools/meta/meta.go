@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -25,6 +26,19 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "baseline" {
+		changed, err1 := os.ReadFile(os.Args[2])
+		msgs, err2 := os.ReadFile(os.Args[3])
+		if err1 != nil || err2 != nil {
+			fmt.Fprintln(os.Stderr, err1, err2)
+			os.Exit(1)
+		}
+		if bad := baselineChange(strings.Fields(string(changed)), string(msgs)); bad != "" {
+			fmt.Println(bad)
+			os.Exit(3)
+		}
+		return
+	}
 	if len(os.Args) == 3 && os.Args[1] == "frozen" {
 		b, err := os.ReadFile(os.Args[2])
 		if err != nil {
@@ -295,4 +309,18 @@ func frozen(changed []string) string {
 		return "internal/analyzers/rules.yaml and " + strings.Join(payloads, ", ") + " change in one PR (spec 004 AC-20)"
 	}
 	return ""
+}
+
+// baselineChange requires a "baseline-change: <reason>" line in the PR body or
+// a commit message when the corpus baseline changes (spec 004 AC-19).
+func baselineChange(changed []string, messages string) string {
+	if !slices.Contains(changed, "testdata/corpora/baseline.json") {
+		return ""
+	}
+	for _, line := range strings.Split(messages, "\n") {
+		if r, ok := strings.CutPrefix(strings.TrimSpace(line), "baseline-change:"); ok && strings.TrimSpace(r) != "" {
+			return ""
+		}
+	}
+	return "testdata/corpora/baseline.json changed without a \"baseline-change: <reason>\" line (spec 004 AC-19)"
 }
