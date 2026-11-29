@@ -10,7 +10,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strconv"
 	"sync"
+	"time"
 
 	"github.com/1337-llama/robust-mcp-bulwark/internal/audit"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
@@ -40,6 +42,7 @@ type Options struct {
 	MaxDepth     int
 	ConfigDigest string
 	Version      string
+	Timeout      time.Duration // limits.gateway_request_timeout: Bulwark's own requests
 }
 
 type conn struct {
@@ -47,7 +50,54 @@ type conn struct {
 	in   *io.PipeWriter
 	done chan struct{}
 	err  error
+
+	mu      sync.Mutex
+	alive   bool
+	next    int64
+	pending map[string]chan *jsonrpc.Message // Bulwark's own requests, by upstream id
 }
+
+// write sends one line to the server's pipeline.
+func (c *conn) write(b []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, err := c.in.Write(append(b, '\n'))
+	return err
+}
+
+func (c *conn) isAlive() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.alive
+}
+
+// call sends Bulwark's own request and waits for its response.
+func (c *conn) call(ctx context.Context, timeout time.Duration, method, params string) (*jsonrpc.Message, error) {
+	c.mu.Lock()
+	c.next++
+	id := strconv.FormatInt(c.next, 10)
+	ch := make(chan *jsonrpc.Message, 1)
+	c.pending[id] = ch
+	c.mu.Unlock()
+	defer func() { c.mu.Lock(); delete(c.pending, id); c.mu.Unlock() }()
+	if err := c.write([]byte(`{"jsonrpc":"2.0","id":` + id + `,"method":"` + method + `","params":` + params + `}`)); err != nil {
+		return nil, err
+	}
+	t := time.NewTimer(timeout)
+	defer t.Stop()
+	select {
+	case m := <-ch:
+		return m, nil
+	case <-t.C:
+		return nil, errTimeout
+	case <-c.done:
+		return nil, errors.New("server exited")
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+var errTimeout = errors.New("timeout")
 
 type router struct {
 	o        Options
@@ -65,6 +115,9 @@ func Run(ctx context.Context, o Options, stdin io.Reader, stdout io.Writer) (int
 	if o.MaxDepth == 0 {
 		o.MaxDepth = 64
 	}
+	if o.Timeout == 0 {
+		o.Timeout = 10 * time.Second
+	}
 	r := &router{o: o, out: stdout}
 	ids := make([]string, 0, len(o.Upstreams))
 	for _, u := range o.Upstreams {
@@ -74,6 +127,12 @@ func Run(ctx context.Context, o Options, stdin io.Reader, stdout io.Writer) (int
 	for _, u := range o.Upstreams {
 		r.upstream = append(r.upstream, r.start(ctx, u))
 	}
+	var wg sync.WaitGroup
+	for _, c := range r.upstream { // AC-16: a server that can't answer discover starts down
+		wg.Add(1)
+		go func() { defer wg.Done(); r.probe(ctx, c) }()
+	}
+	wg.Wait()
 	clientDone := make(chan struct{})
 	go func() { r.clientLoop(stdin); close(clientDone) }()
 	select {
@@ -98,7 +157,7 @@ func Run(ctx context.Context, o Options, stdin io.Reader, stdout io.Writer) (int
 func (r *router) start(ctx context.Context, u Upstream) *conn {
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
-	c := &conn{id: u.ID, in: inW, done: make(chan struct{})}
+	c := &conn{id: u.ID, in: inW, done: make(chan struct{}), pending: map[string]chan *jsonrpc.Message{}}
 	go func() {
 		_, c.err = u.Run(ctx, inR, outW)
 		inR.Close()
@@ -109,17 +168,33 @@ func (r *router) start(ctx context.Context, u Upstream) *conn {
 	return c
 }
 
-// upstreamLoop reads one server's messages. Routing them back to the client
-// comes with the request routes (spec 009 T5 onward); until then nothing is
-// sent upstream, so nothing comes back but what the server sends unasked.
+// upstreamLoop reads one server's messages, as its pipeline forwarded them.
 func (r *router) upstreamLoop(c *conn, out io.Reader) {
 	br := bufio.NewReaderSize(out, 64*1024)
 	for {
-		if _, err := jsonrpc.ReadLine(br, r.o.MaxMessage); err != nil && err != jsonrpc.ErrTooLong {
+		line, err := jsonrpc.ReadLine(br, r.o.MaxMessage)
+		if err == jsonrpc.ErrTooLong {
+			continue // the server's own pipeline already enforces the limit
+		}
+		if err != nil {
 			return
+		}
+		m, err := jsonrpc.Parse(line, r.o.MaxDepth)
+		if err != nil {
+			continue
+		}
+		if m.Kind == jsonrpc.Response {
+			c.mu.Lock()
+			ch := c.pending[key(m.ID)]
+			c.mu.Unlock()
+			if ch != nil {
+				ch <- m
+			}
 		}
 	}
 }
+
+func key(id *jsonrpc.Value) string { return string(jsonrpc.Serialize(id)) }
 
 func (r *router) clientLoop(stdin io.Reader) {
 	br := bufio.NewReaderSize(stdin, 64*1024)
@@ -142,7 +217,11 @@ func (r *router) fromClient(line []byte) {
 	if err != nil {
 		var je *jsonrpc.Error
 		errors.As(err, &je)
-		r.audit(audit.Record{Event: "protocol_violation", Direction: "c2s", Reason: je.Msg})
+		event := "protocol_violation"
+		if je.Code == jsonrpc.CodeLimit {
+			event = "limit_exceeded" // as the proxy records it
+		}
+		r.audit(audit.Record{Event: event, Direction: "c2s", Reason: je.Msg})
 		if kind, id := jsonrpc.RouteScan(line); kind == jsonrpc.Request {
 			r.toClient(jsonrpc.ErrorResponse(id, je.Code, je.Msg, nil))
 		}
@@ -150,7 +229,15 @@ func (r *router) fromClient(line []byte) {
 	}
 	switch m.Kind {
 	case jsonrpc.Request:
-		r.refuse(m, jsonrpc.CodeMethodNotFound, "Method not found")
+		if !r.revisionOK(m) {
+			return
+		}
+		switch m.Method {
+		case "server/discover":
+			go r.discover(m)
+		default:
+			r.refuse(m, jsonrpc.CodeMethodNotFound, "Method not found")
+		}
 	default: // AC-13: a client notification or response is never routed
 		r.audit(audit.Record{Event: "route_refused", Direction: "c2s", Method: m.Method, Reason: "not routed"})
 	}

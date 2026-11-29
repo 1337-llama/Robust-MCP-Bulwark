@@ -1,0 +1,160 @@
+package aggregate
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
+)
+
+const meta = `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}`
+
+// fakeServer stands in for one server behind its pipeline: it answers each
+// request with handle's result (raw JSON), or with an error if handle returns "".
+func fakeServer(id string, handle func(method string, params *jsonrpc.Value) string) Upstream {
+	return Upstream{ID: id, Run: func(ctx context.Context, stdin io.Reader, stdout io.Writer) (int, error) {
+		br := bufio.NewReader(stdin)
+		for {
+			line, err := jsonrpc.ReadLine(br, 1<<20)
+			if err != nil {
+				return 0, nil
+			}
+			m, err := jsonrpc.Parse(line, 64)
+			if err != nil || m.Kind != jsonrpc.Request {
+				continue
+			}
+			res := handle(m.Method, m.Root.Get("params"))
+			idb := jsonrpc.Serialize(m.ID)
+			if res == "" {
+				stdout.Write(append(jsonrpc.ErrorResponse(m.ID, jsonrpc.CodeMethodNotFound, "Method not found", nil), '\n'))
+				continue
+			}
+			stdout.Write([]byte(`{"jsonrpc":"2.0","id":` + string(idb) + `,"result":` + res + "}\n"))
+		}
+	}}
+}
+
+func discoverer(result string) func(string, *jsonrpc.Value) string {
+	return func(method string, _ *jsonrpc.Value) string {
+		if method == "server/discover" {
+			return result
+		}
+		return ""
+	}
+}
+
+// session runs serve with ups, sends each client line, waits for want
+// responses, and returns them.
+func session(t *testing.T, o Options, lines []string, want int) ([]map[string]any, *recorder) {
+	t.Helper()
+	rec := &recorder{}
+	o.Audit = rec
+	if o.Timeout == 0 {
+		o.Timeout = 2 * time.Second
+	}
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	done := make(chan struct{})
+	go func() { Run(context.Background(), o, inR, outW); outW.Close(); close(done) }()
+	got := make(chan map[string]any, 64)
+	go func() {
+		br := bufio.NewReader(outR)
+		for {
+			l, err := br.ReadBytes('\n')
+			if err != nil {
+				close(got)
+				return
+			}
+			var m map[string]any
+			if json.Unmarshal(l, &m) != nil {
+				t.Errorf("client got invalid JSON %q", l)
+			}
+			got <- m
+		}
+	}()
+	for _, l := range lines {
+		inW.Write([]byte(l + "\n"))
+	}
+	var res []map[string]any
+	timeout := time.After(5 * time.Second)
+	for len(res) < want {
+		select {
+		case m := <-got:
+			res = append(res, m)
+		case <-timeout:
+			t.Fatalf("got %d of %d responses: %v", len(res), want, res)
+		}
+	}
+	inW.Close()
+	<-done
+	return res, rec
+}
+
+// Verifies: FR-041 (spec 009 AC-4: 2026-07-28 only, -32022 with data.supported and data.requested)
+func TestRevisionRefused(t *testing.T) {
+	ups := []Upstream{fakeServer("a", discoverer(`{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{},"ttlMs":0,"cacheScope":"public"}`))}
+	res, rec := session(t, Options{Upstreams: ups}, []string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-11-25"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}`,
+	}, 3)
+	want := map[float64]string{1: "2025-11-25", 2: "2025-11-25", 3: ""}
+	for _, m := range res {
+		e, _ := m["error"].(map[string]any)
+		d, _ := e["data"].(map[string]any)
+		if e["code"] != float64(-32022) || d["requested"] != want[m["id"].(float64)] || len(d["supported"].([]any)) != 1 || d["supported"].([]any)[0] != "2026-07-28" {
+			t.Errorf("response %v", m)
+		}
+	}
+	if n := strings.Count(strings.Join(rec.events(), ","), "revision_refused"); n != 3 {
+		t.Errorf("%d revision_refused records", n)
+	}
+}
+
+// Verifies: FR-041 (spec 009 AC-5, AC-16 on startup: the synthesized discover)
+func TestDiscover(t *testing.T) {
+	ups := []Upstream{
+		fakeServer("b", discoverer(`{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{"listChanged":true},"experimental":{"x":{}},"logging":{}},"instructions":"Use b carefully.","ttlMs":60000,"cacheScope":"public"}`)),
+		fakeServer("a", discoverer(`{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"resources":{"subscribe":true},"completions":{},"prompts":{}},"instructions":"A notes.","ttlMs":5000,"cacheScope":"private"}`)),
+		fakeServer("old", discoverer("")), // Method not found: a pre-2026-07-28 server
+		fakeServer("quiet", func(string, *jsonrpc.Value) string {
+			return `{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{},"ttlMs":1,"cacheScope":"public"}`
+		}),
+	}
+	res, rec := session(t, Options{Upstreams: ups, Version: "1.2.3"}, []string{`{"jsonrpc":"2.0","id":"d","method":"server/discover","params":{` + meta + `}}`}, 1)
+	r, _ := res[0]["result"].(map[string]any)
+	if r == nil {
+		t.Fatalf("no result: %v", res[0])
+	}
+	caps, _ := json.Marshal(r["capabilities"])
+	if string(caps) != `{"completions":{},"prompts":{},"resources":{"subscribe":true},"tools":{"listChanged":true}}` {
+		t.Errorf("capabilities %s", caps)
+	}
+	if r["instructions"] != "[b]\nUse b carefully.\n\n[a]\nA notes." {
+		t.Errorf("instructions %q", r["instructions"])
+	}
+	if r["ttlMs"] != float64(1) || r["cacheScope"] != "private" || r["resultType"] != "complete" {
+		t.Errorf("cache fields %v %v %v", r["ttlMs"], r["cacheScope"], r["resultType"])
+	}
+	if v, _ := json.Marshal(r["supportedVersions"]); string(v) != `["2026-07-28"]` {
+		t.Errorf("supportedVersions %s", v)
+	}
+	info := r["_meta"].(map[string]any)["io.modelcontextprotocol/serverInfo"].(map[string]any)
+	if info["name"] != "bulwark" || info["version"] != "1.2.3" {
+		t.Errorf("serverInfo %v", info)
+	}
+	down := ""
+	for _, x := range rec.recs {
+		if x.Event == "server_down" {
+			down += x.Detail["server_id"].(string) + ":" + x.Reason + " "
+		}
+	}
+	if down != "old:revision " {
+		t.Errorf("server_down records %q", down)
+	}
+}

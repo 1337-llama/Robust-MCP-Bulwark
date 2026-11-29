@@ -29,12 +29,27 @@ func ErrorResponse(id *Value, code int, msg string, data *Value) []byte {
 	}})
 }
 
-// UnsupportedVersion is the -32022 error listing the supported revisions.
-func UnsupportedVersion(id *Value, supported []string) []byte {
+// UnsupportedVersion is the -32022 error listing the supported revisions and
+// the one the client requested (2026-07-28 UnsupportedProtocolVersionError).
+func UnsupportedVersion(id *Value, supported []string, requested string) []byte {
 	list := &Value{Kind: Array}
 	for _, s := range supported {
 		list.Elems = append(list.Elems, &Value{Kind: String, Str: s})
 	}
 	return ErrorResponse(id, CodeUnsupportedVersion, "Unsupported protocol version",
-		&Value{Kind: Object, Members: []Member{{"supported", list}}})
+		&Value{Kind: Object, Members: []Member{{"supported", list}, {"requested", &Value{Kind: String, Str: requested}}}})
+}
+
+// RequestedVersion is the revision a request names: its _meta
+// protocolVersion, or for initialize its params.protocolVersion; "" if none.
+func RequestedVersion(m *Message) string {
+	params := m.Root.Get("params")
+	v := params.Get("_meta").Get("io.modelcontextprotocol/protocolVersion")
+	if m.Method == "initialize" {
+		v = params.Get("protocolVersion")
+	}
+	if v != nil && v.Kind == String {
+		return v.Str
+	}
+	return ""
 }

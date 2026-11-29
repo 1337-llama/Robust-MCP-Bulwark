@@ -136,7 +136,7 @@ func serve(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	defer gw.Close()
 	code, err := aggregate.Run(ctx, aggregate.Options{Upstreams: ups, Audit: gw, MaxMessage: cfg.Limits.MaxMessageBytes, MaxDepth: cfg.Limits.MaxDepth,
-		ConfigDigest: cfgDigest, Version: version}, stdin, stdout)
+		ConfigDigest: cfgDigest, Version: version, Timeout: cfg.Limits.GatewayRequestTimeout.Duration}, stdin, stdout)
 	if err != nil {
 		fmt.Fprintln(stderr, "bulwark:", err)
 	}
