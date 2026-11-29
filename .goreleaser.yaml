@@ -57,6 +57,8 @@ signs: # keyless: the workflow's OIDC identity, no stored key (AC-6)
 
 release:
   draft: true # published only after the quickstart job passes (AC-8)
+  header: |
+    MCP Bulwark {{ .Tag }}. Try it in 10 minutes: download the `bulwark-demo` archive for your platform, verify it, and run `./demo.sh` ([README](https://github.com/1337-llama/robust-mcp-bulwark#try-it-in-10-minutes)). The `bulwark` archives hold only the gateway. Every archive has an SPDX SBOM; `checksums.txt` is signed keylessly (`checksums.txt.sigstore.json`), and each archive has a GitHub build attestation.
   prerelease: auto
 
 snapshot:
