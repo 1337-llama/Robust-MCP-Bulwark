@@ -127,8 +127,10 @@ type router struct {
 
 	snapMu    sync.Mutex
 	snaps     map[string]*snapshot
-	snapOrder []string // oldest first, at most maxSnapshots (AC-6)
-	snapBytes int      // at most maxSnapshotBytes, except for the newest
+	snapOrder []string            // oldest first, at most maxSnapshots (AC-6)
+	snapBytes int                 // at most maxSnapshotBytes, except for the newest
+	resIndex  map[string][]string // URI -> servers that listed it (AC-11); nil until listed
+	tmplIndex []tmplOwner         // every server's templates; nil until listed
 }
 
 // Run serves the client on stdin and stdout until stdin closes. It returns 0,
@@ -270,14 +272,14 @@ func (r *router) fromClient(line []byte) {
 			}
 			r.refuse(m, jsonrpc.CodeMethodNotFound, "Method not found") // subscriptions/listen: spec 009 T9
 		case merge:
-			if m.Method == "tools/list" || m.Method == "prompts/list" {
-				go r.list(m)
-				return
-			}
-			r.refuse(m, jsonrpc.CodeMethodNotFound, "Method not found") // resource listings: spec 009 T7
+			go r.list(m)
 		case prefix:
 			r.routePrefix(m)
-		default: // refuse, and byURI and byRef until spec 009 T7
+		case byURI:
+			go r.routeURI(m) // may list first (ensureIndex)
+		case byRef:
+			go r.routeRef(m)
+		default:
 			r.refuse(m, jsonrpc.CodeMethodNotFound, "Method not found")
 		}
 	default: // AC-13: a client notification or response is never routed

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -116,6 +117,9 @@ func (r *router) routePrefix(m *jsonrpc.Message) {
 	r.forward(c, m, with(params, map[string]*jsonrpc.Value{"name": str(rest)}))
 }
 
+// listKeys maps each listing method to its result array.
+var listKeys = map[string]string{"tools/list": "tools", "prompts/list": "prompts", "resources/list": "resources", "resources/templates/list": "resourceTemplates"}
+
 type snapshot struct {
 	key   string // "tools" or "prompts"
 	size  int    // bytes of items
@@ -126,7 +130,7 @@ type snapshot struct {
 
 // list answers tools/list and prompts/list from a merged snapshot (AC-6, AC-7, AC-9).
 func (r *router) list(m *jsonrpc.Message) {
-	key := strings.TrimSuffix(m.Method, "/list")
+	key := listKeys[m.Method]
 	var snap *snapshot
 	offset := 0
 	if cur := m.Root.Get("params").Get("cursor"); cur != nil {
@@ -187,8 +191,16 @@ func (r *router) snapshot(method, key string) *snapshot {
 	}
 	wg.Wait()
 	s := &snapshot{key: key}
+	field := map[string]string{"resources": "uri", "resourceTemplates": "uriTemplate"}[key]
+	owners := map[string][]string{} // resource URI or template string -> the servers that list it
 	for i, items := range lists {
 		for _, it := range items {
+			if field != "" { // resources keep their URIs (decision 58)
+				if v := it.Get(field); v != nil && v.Kind == jsonrpc.String && !slices.Contains(owners[v.Str], cs[i].id) {
+					owners[v.Str] = append(owners[v.Str], cs[i].id)
+				}
+				continue
+			}
 			n := it.Get("name")
 			if n == nil || n.Kind != jsonrpc.String || n.Str == "" {
 				continue
@@ -202,11 +214,44 @@ func (r *router) snapshot(method, key string) *snapshot {
 			s.items, s.size = append(s.items, b), s.size+len(b)
 		}
 	}
+	if field != "" { // AC-8: a URI or template claimed by two servers is left out for both
+		conflicts := map[string]bool{}
+		for _, items := range lists {
+			for _, it := range items {
+				v := it.Get(field)
+				if v == nil || v.Kind != jsonrpc.String {
+					continue
+				}
+				if len(owners[v.Str]) > 1 {
+					if !conflicts[v.Str] {
+						conflicts[v.Str] = true
+						r.audit(audit.Record{Event: "route_refused", Method: method, Reason: "aggregate:uri_conflict", Detail: map[string]any{field: v.Str, "server_ids": owners[v.Str]}})
+					}
+					continue
+				}
+				b := jsonrpc.Serialize(it)
+				s.items, s.size = append(s.items, b), s.size+len(b)
+			}
+		}
+	}
 	s.ttl, s.scope = cacheFields(results)
 	b := make([]byte, 16)
 	rand.Read(b)
 	id := hex.EncodeToString(b)
 	r.snapMu.Lock()
+	switch key { // the routing index of AC-11, from the latest listing
+	case "resources":
+		r.resIndex = owners
+	case "resourceTemplates":
+		r.tmplIndex = []tmplOwner{}
+		for i, items := range lists {
+			for _, it := range items {
+				if v := it.Get(field); v != nil && v.Kind == jsonrpc.String {
+					r.tmplIndex = append(r.tmplIndex, tmplOwner{cs[i].id, v.Str})
+				}
+			}
+		}
+	}
 	r.snaps[id] = s
 	r.snapOrder = append(r.snapOrder, id)
 	r.snapBytes += s.size
