@@ -1,0 +1,66 @@
+# Release build (spec 008 AC-4 to AC-7). Reproducible: -trimpath, fixed ldflags,
+# CGO off, and every timestamp taken from the commit.
+version: 2
+project_name: bulwark
+
+builds:
+  - &build
+    id: bulwark
+    main: ./cmd/bulwark
+    binary: bulwark
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    ldflags: ["-s -w -X main.version={{ .Version }}"]
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    goos: [linux, darwin, windows] # windows is built, not tested (NFR-010)
+    goarch: [amd64, arm64]
+    ignore: [{goos: windows, goarch: arm64}]
+  - <<: *build
+    id: bulwark-lab
+    main: ./lab/cmd/bulwark-lab
+    binary: bulwark-lab
+    ldflags: ["-s -w"]
+
+archives:
+  - id: user # T-L2: the user archive holds no lab code
+    ids: [bulwark]
+    name_template: "bulwark_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides: [{goos: windows, formats: [zip]}]
+    builds_info: {mtime: "{{ .CommitDate }}"}
+    files:
+      - {src: LICENSE, info: {mtime: "{{ .CommitDate }}"}}
+      - {src: README.md, info: {mtime: "{{ .CommitDate }}"}}
+  - id: demo
+    ids: [bulwark, bulwark-lab]
+    name_template: "bulwark-demo_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides: [{goos: windows, formats: [zip]}]
+    builds_info: {mtime: "{{ .CommitDate }}"}
+    files:
+      - {src: lab/demo/demo.sh, dst: ., strip_parent: true, info: {mtime: "{{ .CommitDate }}", mode: 0755}}
+      - {src: "lab/scenarios/*.yaml", info: {mtime: "{{ .CommitDate }}"}}
+      - {src: "lab/policies/*.tmpl", info: {mtime: "{{ .CommitDate }}"}}
+      - {src: LICENSE, info: {mtime: "{{ .CommitDate }}"}}
+
+checksum:
+  name_template: checksums.txt
+
+sboms: # one SPDX JSON SBOM per archive, by Syft (AC-6)
+  - artifacts: archive
+
+signs: # keyless: the workflow's OIDC identity, no stored key (AC-6)
+  - cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args: ["sign-blob", "--bundle=${signature}", "--yes", "${artifact}"]
+
+release:
+  draft: true # published only after the quickstart job passes (AC-8)
+  prerelease: auto
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-snapshot"
+
+changelog:
+  disable: true

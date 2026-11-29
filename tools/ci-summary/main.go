@@ -68,6 +68,19 @@ func main() {
 		}
 		return
 	}
+	if len(args) == 3 && args[0] == "-subset" { // spec 008 AC-3: every demo cell equals the suite's cell
+		a, errA := load(args[1])
+		b, errB := load(args[2])
+		if errA != nil || errB != nil {
+			fmt.Fprintln(os.Stderr, "ci-summary:", errA, errB)
+			os.Exit(1)
+		}
+		if bad := subset(a, b); bad != "" {
+			fmt.Fprintln(os.Stderr, "ci-summary: the demo differs from the suite:", bad)
+			os.Exit(3)
+		}
+		return
+	}
 	if len(args) == 2 && args[0] == "-corpus" {
 		b, err := os.ReadFile(args[1])
 		if err != nil {
@@ -157,4 +170,22 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// subset reports the first cell of a that b lacks or holds differently.
+func subset(a, b []cell) string {
+	key := func(c cell) string { return c.Scenario + "|" + c.Control + "|" + c.Condition + "|" + c.Revision }
+	in := map[string]cell{}
+	for _, c := range b {
+		in[key(c)] = c
+	}
+	for _, c := range a {
+		if d, ok := in[key(c)]; !ok || d.Status != c.Status {
+			return key(c) + ": " + c.Status + " vs " + d.Status
+		}
+	}
+	if len(a) == 0 {
+		return "no cells"
+	}
+	return ""
 }

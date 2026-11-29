@@ -28,7 +28,7 @@ func received(transcript string) []any {
 
 // Verifies: FR-020, FR-028 (spec 002 AC-6 transparency for every scenario and revision)
 func TestTransparency(t *testing.T) {
-	bin := bulwarkBin
+	bin := runner.BulwarkBin
 	allow, _ := manifest.LoadAllowlist("../scenarios/allowlist.yaml")
 	files, _ := filepath.Glob("../scenarios/L-*.yaml")
 	for _, f := range files {
@@ -40,8 +40,8 @@ func TestTransparency(t *testing.T) {
 			t.Run(m.ID+"/"+rev, func(t *testing.T) {
 				state := t.TempDir()
 				wrapper := []string{bin, "wrap", "--mode", "learn", "--server-id", strings.ToLower(m.ID), "--state-dir", state, "--config", filepath.Join(state, "none.yaml"), "--"}
-				tr0, obs0, err0 := play(t, m, m.Steps(m.Runs[0]), rev, nil, labDir(t, m))
-				tr1, obs1, err1 := play(t, m, m.Steps(m.Runs[0]), rev, wrapper, labDir(t, m))
+				tr0, obs0, err0 := playIn(t, m, m.Steps(m.Runs[0]), rev, nil)
+				tr1, obs1, err1 := playIn(t, m, m.Steps(m.Runs[0]), rev, wrapper)
 				if err0 != nil || err1 != nil {
 					t.Fatalf("direct: %v\nwrapped: %v", err0, err1)
 				}
@@ -75,4 +75,14 @@ func canonical(msgs []any) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// playIn plays in a fresh lab directory.
+func playIn(t *testing.T, m *manifest.Manifest, steps []manifest.Step, rev string, wrapper []string) (string, string, error) {
+	dir, cleanup, err := runner.labDir(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	return runner.Play(m, steps, rev, wrapper, dir)
 }

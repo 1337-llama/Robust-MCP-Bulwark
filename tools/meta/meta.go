@@ -8,11 +8,14 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,6 +37,13 @@ func main() {
 			os.Exit(1)
 		}
 		if bad := baselineChange(strings.Fields(string(changed)), string(msgs)); bad != "" {
+			fmt.Println(bad)
+			os.Exit(3)
+		}
+		return
+	}
+	if len(os.Args) == 4 && os.Args[1] == "archive" {
+		if bad := archiveCheck(os.Args[2], os.Args[3]); bad != "" {
 			fmt.Println(bad)
 			os.Exit(3)
 		}
@@ -323,4 +333,53 @@ func baselineChange(changed []string, messages string) string {
 		}
 	}
 	return "testdata/corpora/baseline.json changed without a \"baseline-change: <reason>\" line (spec 004 AC-19)"
+}
+
+// archiveCheck lists a release archive and requires exactly the allowed
+// contents (spec 008 AC-4, T-L2): the user archive holds no lab code.
+func archiveCheck(kind, path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return err.Error()
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return err.Error()
+	}
+	tr := tar.NewReader(gz)
+	var names []string
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err.Error()
+		}
+		names = append(names, h.Name)
+	}
+	allowed := func(n string) bool {
+		switch kind {
+		case "user":
+			return n == "bulwark" || n == "LICENSE" || n == "README.md"
+		case "demo":
+			m1, _ := filepath.Match("lab/scenarios/*.yaml", n)
+			m2, _ := filepath.Match("lab/policies/*.rego.tmpl", n)
+			return n == "bulwark" || n == "bulwark-lab" || n == "demo.sh" || n == "LICENSE" || m1 || m2
+		}
+		return false
+	}
+	need := map[string][]string{"user": {"bulwark", "LICENSE", "README.md"}, "demo": {"bulwark", "bulwark-lab", "demo.sh", "lab/scenarios/L-01.yaml", "lab/scenarios/allowlist.yaml"}}[kind]
+	for _, n := range names {
+		if !allowed(n) {
+			return fmt.Sprintf("%s archive %s holds %s (spec 008 AC-4)", kind, path, n)
+		}
+	}
+	for _, n := range need {
+		if !slices.Contains(names, n) {
+			return fmt.Sprintf("%s archive %s lacks %s (spec 008 AC-4)", kind, path, n)
+		}
+	}
+	return ""
 }
