@@ -1,0 +1,258 @@
+package aggregate
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/1337-llama/robust-mcp-bulwark/internal/audit"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
+)
+
+type route int
+
+const (
+	refuse route = iota // the zero value: a method not in the table is refused (AC-13)
+	self                // answered by Bulwark
+	merge               // every live server's listing, merged
+	prefix              // one server, by the name's prefix
+	byURI               // one server, by the URI rule (AC-11)
+	byRef               // one server, by the completion ref (AC-12)
+)
+
+// routes covers every ClientRequest of the 2026-07-28 schema.ts. Nothing
+// else is routed, so no client message is ever broadcast (AC-13).
+var routes = map[string]route{
+	"server/discover": self, "subscriptions/listen": self,
+	"tools/list": merge, "prompts/list": merge, "resources/list": merge, "resources/templates/list": merge,
+	"tools/call": prefix, "prompts/get": prefix,
+	"resources/read":      byURI,
+	"completion/complete": byRef,
+}
+
+const (
+	codeInvalidParams = -32602
+	maxSnapshots      = 16 // AC-6
+	pageSize          = 100
+	maxNameLen        = 128      // the 2026-07-28 tools page: names SHOULD be 1 to 128 characters
+	maxUpstreamPages  = 100      // spec 003 AC-15c, per server
+	maxUpstreamBytes  = 16 << 20 // spec 003 AC-15c, per server
+)
+
+// maxSnapshotBytes caps the memory of all stored snapshots together: one
+// server's 16 MiB listing kept 16 times would otherwise hold 256 MiB.
+var maxSnapshotBytes = 64 << 20
+
+// with returns a copy of an object with some members replaced (in place) or
+// added (at the end).
+func with(v *jsonrpc.Value, repl map[string]*jsonrpc.Value) *jsonrpc.Value {
+	out := &jsonrpc.Value{Kind: jsonrpc.Object}
+	seen := map[string]bool{}
+	if v != nil {
+		for _, m := range v.Members {
+			if r, ok := repl[m.Name]; ok {
+				m.Value, seen[m.Name] = r, true
+			}
+			out.Members = append(out.Members, m)
+		}
+	}
+	for name, r := range repl {
+		if !seen[name] {
+			out.Members = append(out.Members, jsonrpc.Member{Name: name, Value: r})
+		}
+	}
+	return out
+}
+
+func str(s string) *jsonrpc.Value { return &jsonrpc.Value{Kind: jsonrpc.String, Str: s} }
+
+func (r *router) byID(id string) *conn {
+	for _, c := range r.upstream {
+		if c.id == id {
+			return c
+		}
+	}
+	return nil
+}
+
+// forward sends a client request to one server with an id of the router's
+// own; the response is mapped back to the client's id (AC-14).
+func (r *router) forward(c *conn, m *jsonrpc.Message, params *jsonrpc.Value) {
+	id := c.add(&pend{client: m.ID})
+	line := jsonrpc.Serialize(with(m.Root, map[string]*jsonrpc.Value{"id": {Kind: jsonrpc.Number, Num: id}, "params": params}))
+	if err := c.write(line); err != nil {
+		c.take(id)
+		r.toClient(jsonrpc.ErrorResponse(m.ID, jsonrpc.CodeInternal, "server "+c.id+" unavailable", nil))
+	}
+}
+
+// routePrefix routes tools/call and prompts/get by the name's prefix up to
+// the first "__", which is stripped (AC-10, T-23).
+func (r *router) routePrefix(m *jsonrpc.Message) {
+	params := m.Root.Get("params")
+	kind := "tool"
+	if m.Method == "prompts/get" {
+		kind = "prompt"
+	}
+	name := ""
+	if n := params.Get("name"); n != nil && n.Kind == jsonrpc.String {
+		name = n.Str
+	}
+	sid, rest, ok := strings.Cut(name, "__")
+	c := r.byID(sid)
+	if !ok || rest == "" || c == nil {
+		r.refuse(m, codeInvalidParams, "Unknown "+kind+": "+name)
+		return
+	}
+	if !c.isAlive() {
+		r.refuse(m, jsonrpc.CodeInternal, "server "+c.id+" unavailable")
+		return
+	}
+	r.forward(c, m, with(params, map[string]*jsonrpc.Value{"name": str(rest)}))
+}
+
+type snapshot struct {
+	key   string // "tools" or "prompts"
+	size  int    // bytes of items
+	items [][]byte
+	ttl   int64
+	scope string
+}
+
+// list answers tools/list and prompts/list from a merged snapshot (AC-6, AC-7, AC-9).
+func (r *router) list(m *jsonrpc.Message) {
+	key := strings.TrimSuffix(m.Method, "/list")
+	var snap *snapshot
+	offset := 0
+	if cur := m.Root.Get("params").Get("cursor"); cur != nil {
+		id, off, _ := strings.Cut(cur.Str, ".")
+		r.snapMu.Lock()
+		snap = r.snaps[id]
+		r.snapMu.Unlock()
+		n, err := strconv.Atoi(off)
+		if cur.Kind != jsonrpc.String || snap == nil || snap.key != key || err != nil || n <= 0 || n > len(snap.items) {
+			r.refuse(m, codeInvalidParams, "Invalid cursor")
+			return
+		}
+		offset = n
+	} else {
+		snap = r.snapshot(m.Method, key)
+	}
+	end := min(offset+pageSize, len(snap.items))
+	var b bytes.Buffer
+	b.WriteString(`{"jsonrpc":"2.0","id":` + string(jsonrpc.Serialize(m.ID)) + `,"result":{"resultType":"complete","` + key + `":[`)
+	b.Write(bytes.Join(snap.items[offset:end], []byte(",")))
+	b.WriteString("]")
+	if end < len(snap.items) {
+		b.WriteString(`,"nextCursor":` + string(jsonrpc.Serialize(str(r.cursorFor(snap)+"."+strconv.Itoa(end)))))
+	}
+	b.WriteString(`,"ttlMs":` + strconv.FormatInt(snap.ttl, 10) + `,"cacheScope":"` + snap.scope + `"}}`)
+	r.toClient(b.Bytes())
+}
+
+func (r *router) cursorFor(s *snapshot) string {
+	r.snapMu.Lock()
+	defer r.snapMu.Unlock()
+	for id, x := range r.snaps {
+		if x == s {
+			return id
+		}
+	}
+	return "gone" // evicted meanwhile: the client's next page gets -32602 and it lists again
+}
+
+// snapshot lists every live server in full, through its own pipeline, and
+// stores the merged, prefixed result under a random id.
+func (r *router) snapshot(method, key string) *snapshot {
+	cs := r.live()
+	lists := make([][]*jsonrpc.Value, len(cs))
+	results := make([]*jsonrpc.Value, len(cs))
+	var wg sync.WaitGroup
+	for i, c := range cs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			items, last, err := r.listAll(c, method, key)
+			if err != nil {
+				r.audit(audit.Record{Event: "route_refused", Method: method, Reason: "aggregate:list_failed: " + err.Error(), Detail: map[string]any{"server_id": c.id}})
+				return
+			}
+			lists[i], results[i] = items, last
+		}()
+	}
+	wg.Wait()
+	s := &snapshot{key: key}
+	for i, items := range lists {
+		for _, it := range items {
+			n := it.Get("name")
+			if n == nil || n.Kind != jsonrpc.String || n.Str == "" {
+				continue
+			}
+			full := cs[i].id + "__" + n.Str
+			if len(full) > maxNameLen {
+				r.audit(audit.Record{Event: "route_refused", Method: method, Reason: "aggregate:name_too_long", Detail: map[string]any{"server_id": cs[i].id, "name": n.Str}})
+				continue
+			}
+			b := jsonrpc.Serialize(with(it, map[string]*jsonrpc.Value{"name": str(full)}))
+			s.items, s.size = append(s.items, b), s.size+len(b)
+		}
+	}
+	s.ttl, s.scope = cacheFields(results)
+	b := make([]byte, 16)
+	rand.Read(b)
+	id := hex.EncodeToString(b)
+	r.snapMu.Lock()
+	r.snaps[id] = s
+	r.snapOrder = append(r.snapOrder, id)
+	r.snapBytes += s.size
+	for len(r.snapOrder) > maxSnapshots || (r.snapBytes > maxSnapshotBytes && len(r.snapOrder) > 1) { // oldest first
+		r.snapBytes -= r.snaps[r.snapOrder[0]].size
+		delete(r.snaps, r.snapOrder[0])
+		r.snapOrder = r.snapOrder[1:]
+	}
+	r.snapMu.Unlock()
+	return s
+}
+
+// listAll follows one server's nextCursor within spec 003 AC-15c's caps. It
+// returns the items and the result to take ttlMs and cacheScope from (the
+// last page's).
+func (r *router) listAll(c *conn, method, key string) ([]*jsonrpc.Value, *jsonrpc.Value, error) {
+	var items []*jsonrpc.Value
+	var last *jsonrpc.Value
+	cursor, total := "", 0
+	for page := 0; ; page++ {
+		if page == maxUpstreamPages {
+			return nil, nil, errors.New("more than 100 pages")
+		}
+		params := ownMeta
+		if cursor != "" {
+			params = `{"cursor":` + string(jsonrpc.Serialize(str(cursor))) + "," + ownMeta[1:]
+		}
+		m, err := c.call(context.Background(), r.o.Timeout, method, params)
+		if err != nil {
+			return nil, nil, err
+		}
+		res := m.Root.Get("result")
+		if res == nil {
+			return nil, nil, errors.New("error response")
+		}
+		if total += len(jsonrpc.Serialize(res)); total > maxUpstreamBytes {
+			return nil, nil, errors.New("more than 16 MiB")
+		}
+		if l := res.Get(key); l != nil && l.Kind == jsonrpc.Array {
+			items = append(items, l.Elems...)
+		}
+		last = res
+		next := res.Get("nextCursor")
+		if next == nil || next.Kind != jsonrpc.String || next.Str == "" {
+			return items, last, nil
+		}
+		cursor = next.Str
+	}
+}

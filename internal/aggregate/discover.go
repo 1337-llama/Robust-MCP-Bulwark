@@ -84,7 +84,12 @@ func (r *router) fanOut(method, params string) ([]*conn, []*jsonrpc.Value) {
 // no valid hint counts as 0) and cacheScope (private unless every result says
 // public) for a merged result (AC-5, AC-9).
 func cacheFields(results []*jsonrpc.Value) (int64, string) {
-	ttl, scope, first := int64(0), "public", true
+	ttl, scope, first := int64(0), "private", true
+	for _, v := range results {
+		if v != nil {
+			scope = "public" // with no result at all, nothing says the answer is public
+		}
+	}
 	for _, v := range results {
 		if v == nil {
 			continue
