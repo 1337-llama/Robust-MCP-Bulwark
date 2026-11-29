@@ -21,13 +21,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/1337-llama/robust-mcp-bulwark/internal/analyzers"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/audit"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/config"
-	"github.com/1337-llama/robust-mcp-bulwark/internal/mcprev"
-	"github.com/1337-llama/robust-mcp-bulwark/internal/mrtr"
-	"github.com/1337-llama/robust-mcp-bulwark/internal/pipeline"
-	"github.com/1337-llama/robust-mcp-bulwark/internal/policy"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/proxy"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/registry"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/state"
@@ -176,57 +171,17 @@ func wrap(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if *serverID == "" {
 		fmt.Fprintln(stderr, "bulwark: server id", id)
 	}
-	baseline := cfg.Policy.BaselineAllow == nil || *cfg.Policy.BaselineAllow
-	engine, err := policy.Load(cfg.Policy.Dirs, baseline, cfg.Policy.EvalTimeout.Duration) // spec 006 AC-4: every mode
-	if err != nil {
-		return fail("policy: %v", err)
-	}
-	aw, err := audit.Open(filepath.Join(*stateDir, "audit", id), filepath.Join(*stateDir, "audit.key"), time.Now)
-	if err != nil {
-		return fail("%v", err)
-	}
-	defer aw.Close()
-	for _, w := range state.UnpinnedPackages(argv) { // spec 003 AC-5
-		fmt.Fprintln(stderr, "bulwark: warning: identity.unpinned_package:", w)
-		aw.Write(audit.Record{Event: "pin_event", ServerID: id, Reason: "identity.unpinned_package: " + w})
-	}
-	conn := &mcprev.Conn{}
-	set, err := analyzers.New(*cfg.Analyzers.Enabled) // spec 004
-	if err != nil {
-		return fail("%v", err)
-	}
-	pins := &pipeline.Pins{ // spec 003
-		Store: registry.Store{Path: filepath.Join(*stateDir, "pins", id+".json")}, ServerID: id, CommandDigest: digest, Now: time.Now,
-		Event:     func(d map[string]any) { aw.Write(audit.Record{Event: "pin_event", ServerID: id, Detail: d}) },
-		Analyzers: set,
-		Observed:  &registry.ObservedStore{Path: filepath.Join(*stateDir, "pins", id+".observed.json")}, // spec 005 AC-1
-		Command:   observedCommand(argv, digest),
-		MaxAge:    300 * time.Second, MinAge: 30 * time.Second, Timeout: cfg.Limits.GatewayRequestTimeout.Duration,
-	}
-	if sc, ok := cfg.Servers[id]; ok {
-		pins.MaxAge, pins.MinAge = sc.PinRecheckMaxAge.Duration, sc.PinRecheckMinAge.Duration
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	chain := pipeline.Chain{
-		pipeline.Revision{Conn: conn},
-		&pipeline.RateLimit{PerSecond: cfg.Limits.NotificationsPerSecond, Now: time.Now, OnListChanged: pins.MarkStale},
-		&pipeline.MRTR{Table: &mrtr.Table{Now: time.Now}, Enforce: cfg.MRTR.Mode == "enforce", // spec 006: before the pin check
-			Event: func(d map[string]any) { aw.Write(audit.Record{Event: "mrtr_input_required", ServerID: id, Detail: d}) }},
-		pins,
-		&pipeline.Secrets{Requests: cfg.Secrets.Requests, Results: cfg.Secrets.Results}, // spec 007: before the policy
-		pipeline.Inspect{Analyzers: set},
-		&pipeline.Policy{Engine: engine, Store: pins.Store, ServerID: id, CommandDigest: digest, Roles: cfg.Servers[id].ArgRoles, Observed: pins.Observed},
+	srv, err := newServer(ctx, cfg, id, effective, *stateDir, argv, digest, cfgDigest, stderr)
+	if err != nil {
+		return fail("%v", err)
 	}
-	code, err := proxy.Run(ctx, proxy.Options{
-		Mode: effective, ServerID: id, MaxMessage: cfg.Limits.MaxMessageBytes, MaxDepth: cfg.Limits.MaxDepth,
-		MaxOutstanding: cfg.Limits.MaxOutstandingRequests, Chain: chain, Conn: conn, Audit: aw,
-		Digest: digest, ConfigDigest: cfgDigest, Version: version,
-		OnStart: func(g pipeline.Gateway) { pins.Attach(g); go pins.Watch(ctx, g, time.Second) }, // AC-14a: the 1 s event tier
-	}, argv, stdin, stdout, stderr)
+	defer srv.Close()
+	code, err := proxy.Run(ctx, srv.Options, argv, stdin, stdout, stderr)
 	if err != nil {
 		fmt.Fprintln(stderr, "bulwark:", err)
-		aw.Write(audit.Record{Event: "stop", ServerID: id, Reason: "internal_error"})
+		srv.Audit.Write(audit.Record{Event: "stop", ServerID: id, Reason: "internal_error"})
 		return 70
 	}
 	return code
