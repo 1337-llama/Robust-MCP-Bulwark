@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Ready (on merge of this PR) |
+| Status | Done |
 | Traces to | FR-007, NFR-011, NFR-012, NFR-015; threat T-L2 |
 | Milestone | M3 |
 | Depends on | Specs 001–007 (the suite and every control the demo shows) |

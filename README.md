@@ -2,7 +2,7 @@
 
 > A security gateway for AI agents. MCP Bulwark sits between an agent and its MCP tools. It pins and inspects tool definitions, enforces least-privilege policy on every tool call, redacts secrets, and keeps a tamper-evident audit trail. Every protection is proven by an attack test that runs in CI.
 
-**Status: 🚧 Building. The attack suite (spec 001) and the transparent, audited proxy (spec 002) work; the defenses come next.** This project follows a spec-driven process ([docs/WORKFLOW.md](docs/WORKFLOW.md)): idea → design → specs → build. The [design document](DESIGN.md), [decision records](docs/adr/), [design review](docs/reviews/design-review-1.md), and [specs](specs/README.md) are part of the project. Every spec was checked by an independent reviewer session before merge.
+**Status: v0.1.0-rc.1 released (pre-release).** All eight v0.1 specs are done: the attack suite, the audited proxy, pinning, analyzers, the `tools` CLI, policy, secret redaction, and the signed, reproducible release pipeline. This project follows a spec-driven process ([docs/WORKFLOW.md](docs/WORKFLOW.md)): idea → design → specs → build. The [design document](DESIGN.md), [decision records](docs/adr/), [design review](docs/reviews/design-review-1.md), and [specs](specs/README.md) are part of the project. Every spec was checked by an independent reviewer session before merge.
 
 ## The problem
 
