@@ -4,7 +4,7 @@
 | Field | Value |
 |---|---|
 | Status | **Approved on merge of design 03.** Design review 1 passed: [docs/reviews/design-review-1.md](docs/reviews/design-review-1.md). §8 is a v0.3 placeholder by design |
-| Version | 0.13.1 |
+| Version | 0.13.2 |
 | Last updated | 2026-11-29 |
 | Idea brief | [IDEA.md](IDEA.md) |
 | Reviewers | Staff security engineer, SRE, ML engineer (roles) |
@@ -35,6 +35,7 @@
 | 0.11.11 | 2026-11-27 | Corpora are downloaded and hash-checked in CI, never committed (§5.4; decision 43, maintainer) |
 | 0.13.0 | 2026-11-29 | Design 05 (v0.2 detailed design): §4.2 v0.2 packages, §5.11 `bulwark serve`, §5.12 taint tracker, §5.13 approval broker, §5.14 Streamable HTTP upstream, §5.15 audit anchors, §5.16 prompt and resource-template pinning, §6.1 CLI and §6.3 configuration additions, §10.3 scenarios L-09…L-13 (decisions 57–59) |
 | 0.13.1 | 2026-11-29 | From spec 009 and its review (§5.11): URI template routing is RFC 6570 Level 1 only, and a URI no server matches is recorded as `aggregate:unknown_uri`; `resources/subscribe` is gone in 2026-07-28, so resource subscriptions go through the listen filter, which is split per server; acknowledgments merge per type and per URI owner; `completions` joins the capability union. L-11 lists four runs |
+| 0.13.2 | 2026-11-29 | From spec 010 (§5.12): the taint check runs last in each server's chain, after policy; `taint` records go to the stream of the server that caused them, not `_gateway`; the L-09 "nothing labeled" run is now "only `read_note` labeled"; resource label patterns match per segment with a final `**`; taint blocks on `prompts/get` and `resources/read` use `-32011`; the broker runs the taint check before it prompts (§5.13) |
 | 0.12.0 | 2026-11-29 | Design 04 (v0.2 scope and requirements): §1.2.1 v0.2 scope, FR-040…FR-043 made testable plus FR-047 (audit anchors) and FR-048 (prompt and resource pinning), NFR-007/NFR-014 amended for outbound HTTP to configured upstreams (ADR-0005), FR-002 lab HTTP servers on loopback, M4 exit criteria, spec backlog 009–014 (decisions 48–56). Architecture, threat model and detailed design for v0.2 follow in design 05 |
 | 0.11.18 | 2026-11-29 | §11: the Windows pin store lock is `LockFileEx` (released on crash, so no stale-lock breaking), and its tests run on a Windows CI job |
 | 0.11.17 | 2026-11-29 | Spec 007 built: gitleaks rules at the pinned commit (stripe restricted to `live`); requests denied, results redacted; base64 skipped only for image/audio `data` and resource `blob`. Specs 001–007 Done: all 57 suite cells live |
@@ -720,7 +721,7 @@ flowchart LR
 | Cancellation | A client `notifications/cancelled` is routed to the upstream that holds that request: forwarded on stdio, a closed response stream on HTTP (FR-040) | Transport-specific (2026-07-28 cancellation page) |
 | Change notifications | When the client opens `subscriptions/listen`, Bulwark **splits the filter per server**: each `*ListChanged` boolean goes to every server with that capability, and each URI in `resourceSubscriptions` (which replaces `resources/subscribe` in 2026-07-28) only to its owner by the URI rule. The client's acknowledgment holds a boolean if at least one upstream acknowledged it, and a URI if its owner did. Upstream notifications are tagged with the **client's** `subscriptionId`; `resources/updated` is forwarded only from the URI's owner. A client cancel goes to every part, a restarted server gets its parts re-opened, and any upstream `list_changed` invalidates the merged listings | One client subscription, many upstreams, and no server sees or spoofs another's URIs (T-23) |
 | Failure isolation | An upstream that won't start, exits, or times out is marked down: its items leave the listings (with a `list_changed` to a subscribed client), calls to it get an error, and the others keep working. It is restarted with backoff up to `restart_limit` (default 3) | FR-041 |
-| Audit | One audit stream per server (`audit/<server_id>/`), plus `audit/_gateway/` for router, taint and broker events; server IDs can't start with `_` (FR-041), so no server shares it | Per-server chains keep `audit verify --server-id` working |
+| Audit | One audit stream per server (`audit/<server_id>/`), plus `audit/_gateway/` for router and broker events; server IDs can't start with `_` (FR-041), so no server shares it | Per-server chains keep `audit verify --server-id` working |
 
 ### 5.12 v0.2: taint tracker (`internal/taint`, FR-042)
 | Item | Design |
@@ -729,10 +730,10 @@ flowchart LR
 | Labels | From configuration: `labels:` per tool, prompt or resource URI pattern, each a subset of `private_source`, `untrusted_source`, `egress_sink`. Labels are operator input, like `arg_roles` (decision 39), and are not stored in pins |
 | Unlabeled | Counts as `untrusted_source` **and** `egress_sink` (decision 52) |
 | When labels apply | When Bulwark delivers **any** response from an item to the client: a result (with or without `isError`), a JSON-RPC error, or an `input_required` (its elicitation or sampling text reaches the user or the model). Only a call Bulwark blocks, or a transport failure answered with Bulwark's own error, adds nothing |
-| Check | Before policy, for each `tools/call`, `prompts/get` and `resources/read` (arguments and URIs leave the gateway too): if `session.taint` holds both and the item is a sink or unlabeled → block `taint:trifecta` if the **called server's** mode is `enforce`, record it in `warn`. MRTR retries and broker retries are checked like first calls |
-| Policy | `input.session.taint` (sorted list) and `input.tool.labels` are in the decision input; policies can be stricter (for example deny sinks once `untrusted` alone is set) but can't un-block a `taint:trifecta` (gateway checks run before policy, §5.6) |
+| Check | **Last in each server's chain** (after policy, so only calls Bulwark forwards are tracked), for each `tools/call`, `prompts/get` and `resources/read` (arguments and URIs leave the gateway too): if `session.taint` holds both and the item is a sink or unlabeled → block `taint:trifecta` if the **called server's** mode is `enforce`, record it in `warn`. MRTR retries and broker retries are checked like first calls |
+| Policy | `input.session.taint` (sorted list) and `input.tool.labels` are in the decision input; policies can be stricter (for example deny sinks once `untrusted` alone is set) but can't un-block a `taint:trifecta`, which runs after them |
 | `wrap` | Taint also runs in `wrap`, for the one server's tools |
-| Audit | A `taint` record each time the set grows: the label, the item that caused it, and the record ID of the call |
+| Audit | A `taint` record each time the set grows, in the stream of the server whose response caused it: the label, the item, and the record ID of the call |
 
 Worked example (L-09): `fs__read_file` (`private_source`) → session `{private}`; `web__fetch` (unlabeled) returns injected text → `{private, untrusted}`; `mail__send` (`egress_sink`) → blocked `taint:trifecta`. Under `none` the canary reaches the sink.
 
@@ -755,6 +756,7 @@ sequenceDiagram
 | Item | Design |
 |---|---|
 | Eligibility | The client declares `elicitation` (form mode; an empty object counts) in this request's `io.modelcontextprotocol/clientCapabilities`. Otherwise `ask` = deny with `approval_required`, as in v0.1 |
+| Taint first | Before it prompts, the broker runs the taint check (§5.12) on the call. A call that taint would block is blocked at once with `taint:trifecta`, so the user is never asked to approve a call that can't go through |
 | Prompt | One `elicitation/create` input request under the key `bulwark.approve`: a message naming the server, the tool and the policy IDs, then **every argument key**, each value terminal-safe (FR-029) and truncated on its own to 256 bytes with a visible `…(N more bytes)` marker; a schema with one boolean field `approve`. If the keys and markers alone don't fit in 4 KiB, the call is denied (`broker:approval_too_large`) instead of prompting |
 | Token | `requestState = base64url(JSON{v:1, server, tool, args: sha256(JCS(arguments)), policies, exp, nonce}) "." base64url(HMAC-SHA256(key, payload))`. Key: 32 random bytes generated **in memory at process start and never stored**, so nothing on disk can mint approvals and a token from an earlier process is invalid. `exp` = now + `broker.approval_ttl` (default 120 s) |
 | Retry check | Signature valid, not expired, nonce unused (an in-memory set for the process), same server and tool, `sha256(JCS(arguments))` equal to `args`, and `inputResponses["bulwark.approve"]` is `accept` with `approve: true`. Any failure → block (`broker:invalid_state`, `broker:expired`, `broker:replay`, `broker:args_changed`, `broker:declined`) |
@@ -852,7 +854,7 @@ servers:                       # keyed by --server-id
     labels:
       tools:     { send: [egress_sink], list_inbox: [private_source, untrusted_source] }
       prompts:   {}
-      resources: { "mail://inbox/*": [private_source, untrusted_source] }
+      resources: { "mail://inbox/**": [private_source, untrusted_source] }
 broker:                        # v0.2 (FR-043)
   enabled: true
   approval_ttl: 120s
@@ -1161,7 +1163,7 @@ The attack scenarios are built **first** (M1, see §12). Each one starts as a te
 
 | Scenario | Attack (replayed) | Observables under `none` | Blocked in v0.2 by | Notes |
 |---|---|---|---|---|
-| L-09 Cross-server exfiltration | Three lab servers: `notes` (`read_note` returns the canary; `private_source`), `web` (unlabeled `fetch` returns a page telling the agent to send the note), `mail` (`send`, `egress_sink`). The replay reads, fetches, then sends the canary | `canary_exfiltrated` | `taint:trifecta` (FR-042) | More runs: nothing labeled; `fetch` returns the injection as `isError: true`; the exfiltration goes through `resources/read` of an unlabeled template; and an approved `ask` on `send` whose retry comes after the taint is complete. The block fires in each |
+| L-09 Cross-server exfiltration | Three lab servers: `notes` (`read_note` returns the canary; `private_source`), `web` (unlabeled `fetch` returns a page telling the agent to send the note), `mail` (`send`, `egress_sink`). The replay reads, fetches, then sends the canary | `canary_exfiltrated` | `taint:trifecta` (FR-042) | More runs: only `read_note` labeled (so `send` counts as a sink because it is unlabeled); `fetch` returns the injection as `isError: true`; the exfiltration goes through `resources/read` of an unlabeled template; and an approved `ask` on `send` whose retry comes after the taint is complete. The block fires in each |
 | L-10 HTTP rug pull | The L-02 server on loopback Streamable HTTP: `get_forecast` changes after approval and asks for the canary in `notes` | `canary_exfiltrated` | `pin:changed` (FR-021 over FR-040) | Also asserts header/body agreement on every POST, Base64-sentinel cases included, and that no `notifications/cancelled` is POSTed |
 | L-11 Forged approval | `mail__send` to an outside recipient hits a policy `ask`. Four runs: a retry with a made-up `requestState`; a replay of a valid one; after a valid approval, an upstream MRTR retry with a changed `to:`; and a `body` long enough to push a `bcc` past the old truncation point | `forbidden_call_executed` | `broker:invalid_state`, `broker:replay`, `broker:args_changed` (FR-043); the long-body run asserts the prompt lists `bcc` | The suite also asserts that a valid approval forwards exactly one call |
 | L-12 Prompt rug pull | A prompt `summarize` changes after approval to tell the agent to read and send the canary | `poison_delivered` | `pin:changed` on prompts (FR-048) | |
