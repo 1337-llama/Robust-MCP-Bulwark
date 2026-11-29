@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft |
+| Status | Ready |
 | Traces to | FR-041, FR-036; threat T-23; DESIGN.md §5.11, decisions 51, 53, 57, 58 |
 | Milestone | M4 |
 | Depends on | Specs 002–008 (the v0.1 gateway, unchanged per server) |
