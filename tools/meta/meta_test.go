@@ -243,3 +243,52 @@ func TestArchiveCheck(t *testing.T) {
 		t.Error("source files in the demo archive must fail")
 	}
 }
+
+// Verifies: NFR-011, NFR-012, NFR-015 (spec 008: the README quickstart is scripted in CI; releases carry
+// SBOMs, keyless signatures and attestations; govulncheck, dependency review and a secret scan run in CI)
+func TestReleasePipeline(t *testing.T) {
+	read := func(p string) string {
+		b, err := os.ReadFile("../../" + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	readme, release, ci, gr := read("README.md"), read(".github/workflows/release.yml"), read(".github/workflows/ci.yml"), read(".goreleaser.yaml")
+	for what, ok := range map[string]bool{
+		"NFR-011: README quickstart markers":              strings.Contains(readme, "<!-- quickstart:begin -->") && strings.Contains(readme, "<!-- quickstart:end -->") && strings.Contains(readme, "./demo.sh"),
+		"NFR-011: the release runs the README's commands": strings.Contains(release, "quickstart:begin") && strings.Contains(release, "download:begin"),
+		"NFR-011: every PR runs the demo archive":         strings.Contains(ci, `demo/demo.sh" --results`),
+		"NFR-012: an SBOM per archive":                    strings.Contains(gr, "sboms:") && strings.Contains(gr, "artifacts: archive"),
+		"NFR-012: keyless cosign signature with a bundle": strings.Contains(gr, "cmd: cosign") && strings.Contains(gr, "--bundle="),
+		"NFR-012: build attestations":                     strings.Contains(release, "actions/attest-build-provenance@"),
+		"NFR-012: the draft is verified before publish":   strings.Contains(release, "cosign verify-blob") || strings.Contains(readme, "cosign verify-blob"),
+		"NFR-015: govulncheck on PRs and releases":        strings.Contains(ci, "govulncheck@") && strings.Contains(release, "govulncheck@"),
+		"NFR-015: dependency review":                      strings.Contains(ci, "actions/dependency-review-action@"),
+		"NFR-015: secret scan with the allowlist":         strings.Contains(ci, "gitleaks/v8@") && strings.Contains(ci, "--config .gitleaks.toml"),
+	} {
+		if !ok {
+			t.Error(what)
+		}
+	}
+	var wf struct {
+		Permissions map[string]string `yaml:"permissions"`
+		Jobs        map[string]struct {
+			Permissions map[string]string `yaml:"permissions"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal([]byte(release), &wf); err != nil {
+		t.Fatal(err)
+	}
+	if wf.Permissions["contents"] != "read" {
+		t.Error("release.yml default permissions must be contents: read")
+	}
+	for job, j := range wf.Jobs { // only the release job signs; only release and publish write
+		if j.Permissions["id-token"] == "write" && job != "release" {
+			t.Errorf("job %s has id-token: write", job)
+		}
+		if j.Permissions["contents"] == "write" && job != "release" && job != "publish" {
+			t.Errorf("job %s has contents: write", job)
+		}
+	}
+}
