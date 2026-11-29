@@ -22,7 +22,7 @@ Remote MCP servers (SaaS tools, internal platforms) speak Streamable HTTP, so v0
 We will implement **option A**. Bulwark stays a stdio process for the client. For an upstream configured with `url:`, it acts as a Streamable HTTP **client** under revision 2026-07-28 only:
 
 - One package, `internal/upstream/httpup`, may import `net/http`. The import check (NFR-014) exempts only that package.
-- Only configured URLs are contacted. Redirects are not followed. `https` is required, except `http` to a loopback address (used by the lab), and certificate verification can't be turned off.
+- Only configured URLs are contacted. Redirects are not followed. `https` is required, except `http` to a loopback IP literal (`127.0.0.0/8` or `::1`, used by the lab), and certificate verification can't be turned off.
 - A client's `notifications/cancelled` for an HTTP-routed request closes that request's response stream instead of being POSTed, as the transport page specifies.
 - Responses are held to NFR-013's limits per SSE event and per response, with connect, read and idle timeouts (T-25).
 - Authentication is an optional static bearer token per server, read from `token_env` or `token_file`. It is sent only to that server's origin and redacted from the audit log and stderr. No OAuth flow in v0.2.

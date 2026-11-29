@@ -4,7 +4,7 @@
 | Field | Value |
 |---|---|
 | Status | **Approved on merge of design 03.** Design review 1 passed: [docs/reviews/design-review-1.md](docs/reviews/design-review-1.md). §8 is a v0.3 placeholder by design |
-| Version | 0.12.0 |
+| Version | 0.13.0 |
 | Last updated | 2026-11-29 |
 | Idea brief | [IDEA.md](IDEA.md) |
 | Reviewers | Staff security engineer, SRE, ML engineer (roles) |
@@ -33,6 +33,7 @@
 | 0.11.9 | 2026-11-27 | Spec 006: derived values are lists of objects with `null` for unparseable or absent values; no IDNA; policies type-checked against the input schema; a policy load error stops `wrap` in every mode; `-32011` for blocked MRTR retries on prompts and resources (§5.6, §6.6; decisions 40–42) |
 | 0.11.10 | 2026-11-27 | Spec 007: secret rules copied from gitleaks at a pinned commit (§5.5); canary format fixed to the real AWS key alphabet (§6.7) |
 | 0.11.11 | 2026-11-27 | Corpora are downloaded and hash-checked in CI, never committed (§5.4; decision 43, maintainer) |
+| 0.13.0 | 2026-11-29 | Design 05 (v0.2 detailed design): §4.2 v0.2 packages, §5.11 `bulwark serve`, §5.12 taint tracker, §5.13 approval broker, §5.14 Streamable HTTP upstream, §5.15 audit anchors, §5.16 prompt and resource-template pinning, §6.1 CLI and §6.3 configuration additions, §10.3 scenarios L-09…L-13 (decisions 57–59) |
 | 0.12.0 | 2026-11-29 | Design 04 (v0.2 scope and requirements): §1.2.1 v0.2 scope, FR-040…FR-043 made testable plus FR-047 (audit anchors) and FR-048 (prompt and resource pinning), NFR-007/NFR-014 amended for outbound HTTP to configured upstreams (ADR-0005), FR-002 lab HTTP servers on loopback, M4 exit criteria, spec backlog 009–014 (decisions 48–56). Architecture, threat model and detailed design for v0.2 follow in design 05 |
 | 0.11.18 | 2026-11-29 | §11: the Windows pin store lock is `LockFileEx` (released on crash, so no stale-lock breaking), and its tests run on a Windows CI job |
 | 0.11.17 | 2026-11-29 | Spec 007 built: gitleaks rules at the pinned commit (stripe restricted to `live`); requests denied, results redacted; base64 skipped only for image/audio `data` and resource `blob`. Specs 001–007 Done: all 57 suite cells live |
@@ -180,10 +181,10 @@ Requirement IDs: **FR-001…FR-019 attack suite and evaluation**, **FR-020…FR-
 **v0.2 (M4)**
 | ID | Requirement | Priority | Source |
 |---|---|---|---|
-| FR-040 | Gateway shall reach an upstream server over **Streamable HTTP, revision 2026-07-28**, at a URL from the configuration: one POST per client request, a JSON or SSE response, and a long-lived `subscriptions/listen` stream. A client `notifications/cancelled` for a request routed to an HTTP upstream is **not** POSTed: Bulwark closes that request's response stream, which is the cancellation signal on this transport. It sends the request metadata headers (`MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`, `Mcp-Param-*` from `x-mcp-header`) derived from the **body it forwards**, never copied from elsewhere, and encodes `Mcp-Name` and `Mcp-Param-*` values with the transport page's Base64 sentinel (`=?base64?…?=`) whenever a value has non-ASCII or control characters, leading or trailing whitespace, or matches the sentinel pattern. It drops a tool whose `x-mcp-header` annotations are invalid (as the transport page requires of clients), and applies every v0.1 control to HTTP upstreams exactly as to stdio ones. Only `https` URLs are accepted, except `http` to a loopback address; certificates are always verified against the system roots (there is no option to skip verification), and redirects are not followed. Each response is held to NFR-013's limits per SSE event and per response, with connect, read and idle timeouts, and the `subscriptions/listen` stream to the notification-rate limit. An optional bearer token is read from an environment variable or a file named in the configuration, sent only to that server's origin, and never written to the audit log or to stderr. A 2025-11-25-only HTTP server is refused at startup in `enforce` and audited in `learn` and `warn`. | Should | G1 (T-21, T-22, T-25) |
-| FR-041 | Gateway shall serve **several upstream servers** from one configuration, presented to the client as one stdio MCP server. Each server keeps its own ID, pin store, audit stream and mode. Tools and prompts are exposed as `<server_id>__<name>`. A server ID may not contain `__` or end in `_`, so the first `__` in an exposed name always ends the server ID (otherwise server `a_` with tool `x` and server `a` with tool `_x` would both be `a___x`). An exposed name longer than 128 characters, the tool-name length the 2026-07-28 tools page recommends, is hidden and audited; resource URIs are passed through, and a URI claimed by two servers is refused. A call is routed by its namespace prefix only, never by the bare name. A server that fails to start or to answer is reported to the client in its tools' absence and in the audit log; the others keep working. | Should | G3 (T-23) |
-| FR-042 | Gateway shall track **session taint** across all servers it serves. The configuration labels tools (and optionally prompts and resources) as `private_source`, `untrusted_source` and/or `egress_sink`. A **session** is the life of the gateway process, which serves one stdio client; taint is not reset by an upstream reconnect, a re-listing or a change notification. A successful call to a source adds its label to the session, and labels are never removed. **An item with no labels counts as both `untrusted_source` and `egress_sink`**: its successful result adds `untrusted`, and it is blocked like a sink. While the session holds both `private` and `untrusted`, a call to an `egress_sink` or an unlabeled tool is denied in `enforce` (`taint:trifecta`) and audited in `warn`; `prompts/get` and `resources/read` of an unlabeled prompt or resource add `untrusted`. The taint set is in the policy input (`session.taint`), so policies can be stricter. `bulwark tools list` shows each tool's labels and warns about unlabeled tools. | Should | G3 (T-06, AR-4, AR-11) |
-| FR-043 | Gateway shall offer an **approval broker** for `ask` decisions. For a 2026-07-28 client that declares the `elicitation` capability with form mode in `io.modelcontextprotocol/clientCapabilities` (an empty `elicitation` object means form mode; `schema.ts` `ClientCapabilities`), Bulwark answers the call with an `InputRequiredResult` containing one form-mode `elicitation/create` input request (the tool, the server, the policy IDs and the reviewed arguments, terminal-safe) and a `requestState` that Bulwark signs (HMAC-SHA256, key in the state directory, bound to the server, tool, argument digest and an expiry). The call is forwarded only when the retry carries a valid, unexpired, unused `requestState` and an `accept` answer. **Bulwark consumes its own round-trip:** the retry is matched to Bulwark's prompt, not to an upstream `input_required` (FR-035 does not apply to it), and the call forwarded upstream is the original call, without Bulwark's `requestState` or `inputResponses`. If the upstream then answers that call with its own `input_required`, FR-035 handles it as usual, and the client's retry, matched to it, is covered by the same approval only if its `arguments` have the digest the approval signed; a retry with changed arguments is prompted again (or denied, for a client that can't elicit). Otherwise `ask` is deny, as in v0.1. Each prompt, answer, expiry and forged state is audited. | Should | G3 (T-12, T-24) |
+| FR-040 | Gateway shall reach an upstream server over **Streamable HTTP, revision 2026-07-28**, at a URL from the configuration: one POST per client request, a JSON or SSE response, and a long-lived `subscriptions/listen` stream. A client `notifications/cancelled` for a request routed to an HTTP upstream is **not** POSTed: Bulwark closes that request's response stream, which is the cancellation signal on this transport. It sends the request metadata headers (`MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`, `Mcp-Param-*` from `x-mcp-header`) derived from the **body it forwards**, never copied from elsewhere, and encodes `Mcp-Name` and `Mcp-Param-*` values with the transport page's Base64 sentinel (`=?base64?…?=`) whenever a value has non-ASCII or control characters, leading or trailing whitespace, or matches the sentinel pattern. It drops a tool whose `x-mcp-header` annotations are invalid (as the transport page requires of clients), and applies every v0.1 control to HTTP upstreams exactly as to stdio ones. Only `https` URLs are accepted, except `http` to a loopback IP literal (`127.0.0.0/8` or `::1`, never a name such as `localhost`); certificates are always verified against the system roots (there is no option to skip verification), and redirects are not followed. Each response is held to NFR-013's limits per SSE event and per response, with connect, read and idle timeouts, and the `subscriptions/listen` stream to the notification-rate limit. An optional bearer token is read from an environment variable or a file named in the configuration, sent only to that server's origin, and never written to the audit log or to stderr. A 2025-11-25-only HTTP server is refused at startup in `enforce` and audited in `learn` and `warn`. | Should | G1 (T-21, T-22, T-25) |
+| FR-041 | Gateway shall serve **several upstream servers** from one configuration, presented to the client as one stdio MCP server. Each server keeps its own ID, pin store, audit stream and mode. Tools and prompts are exposed as `<server_id>__<name>`. A server ID may not contain `__`, start with `_` (reserved for Bulwark's own streams, such as `_gateway`) or end in `_`, so the first `__` in an exposed name always ends the server ID (otherwise server `a_` with tool `x` and server `a` with tool `_x` would both be `a___x`). An exposed name longer than 128 characters, the tool-name length the 2026-07-28 tools page recommends, is hidden and audited; resource URIs are passed through, and a URI claimed by two servers is refused. A call is routed by its namespace prefix only, never by the bare name. A server that fails to start or to answer is reported to the client in its tools' absence and in the audit log; the others keep working. | Should | G3 (T-23) |
+| FR-042 | Gateway shall track **session taint** across all servers it serves. The configuration labels tools (and optionally prompts and resources) as `private_source`, `untrusted_source` and/or `egress_sink`. A **session** is the life of the gateway process, which serves one stdio client; taint is not reset by an upstream reconnect, a re-listing or a change notification. Any response from an item that Bulwark delivers to the client (a result, including `isError: true`, a JSON-RPC error, or an `input_required`) adds that item's source labels to the session; only a call Bulwark blocks adds nothing. Labels are never removed. **An item with no labels counts as both `untrusted_source` and `egress_sink`.** While the session holds both `private` and `untrusted`, a `tools/call`, `prompts/get` or `resources/read` of an `egress_sink` or unlabeled item is denied (`taint:trifecta`) in that server's `enforce` mode and audited in `warn`, because arguments and URIs also leave the gateway. The taint set is in the policy input (`session.taint`), so policies can be stricter. `bulwark tools list` shows each tool's labels and warns about unlabeled tools. | Should | G3 (T-06, AR-4, AR-11) |
+| FR-043 | Gateway shall offer an **approval broker** for `ask` decisions. For a 2026-07-28 client that declares the `elicitation` capability with form mode in `io.modelcontextprotocol/clientCapabilities` (an empty `elicitation` object means form mode; `schema.ts` `ClientCapabilities`), Bulwark answers the call with an `InputRequiredResult` containing one form-mode `elicitation/create` input request (the tool, the server, the policy IDs and the reviewed arguments, terminal-safe) and a `requestState` that Bulwark signs (HMAC-SHA256 with a per-process key that is never stored, bound to the server, tool, argument digest, policy IDs and an expiry). The call is forwarded only when the retry carries a valid, unexpired, unused `requestState` and an `accept` answer, **and** the retry passes the full pipeline again (pin, analyzers, taint, secrets, policy), where the token only turns the signed `ask` into `allow`. **Bulwark consumes its own round-trip:** the retry is matched to Bulwark's prompt, not to an upstream `input_required` (FR-035 does not apply to it), and the call forwarded upstream is the original call, without Bulwark's `requestState` or `inputResponses`. If the upstream then answers that call with its own `input_required`, FR-035 handles it as usual, and the client's retry, matched to it, is covered by the same approval only if its `arguments` have the digest the approval signed; a retry with changed arguments is prompted again (or denied, for a client that can't elicit). Otherwise `ask` is deny, as in v0.1. Each prompt, answer, expiry and forged state is audited. | Should | G3 (T-12, T-24) |
 | FR-047 | Gateway shall support **external audit anchors**. `bulwark audit checkpoint` prints the head hash and record count of each audit stream for the operator to store outside the state directory. `bulwark audit verify --anchor FILE` fails if a stream is shorter than the anchor or if its record at the anchor's position doesn't have the anchor's hash, which detects truncation and wholesale rewrites from before the anchor. | Should | G4 (T-09, AR-6) |
 | FR-048 | Gateway shall **pin and block prompts and resource templates** as it does tools: each definition from `prompts/list` and `resources/templates/list` is fingerprinted, and in `enforce` a new, changed or high-finding definition is removed from listings and `prompts/get` or a matching `resources/read` is refused until it is approved with `bulwark tools approve --prompt` or `--resource-template`. | Should | G2 (AR-8) |
 
@@ -300,6 +301,10 @@ The MCP client launches `bulwark wrap -- <server command>` instead of the server
 | `internal/redact` | Secret detectors (patterns in v0.1; entropy later) for arguments, MRTR input responses, and results | FR-025, FR-035 |
 | `internal/audit` | Hash-chained JSONL writer, `verify`, `tail` | FR-026, NFR-006 |
 | `internal/config` | YAML configuration with JSON Schema validation | — |
+| `internal/upstream` (v0.2) | The `Upstream` interface; `stdio` (child process) and `httpup` (Streamable HTTP, the only package allowed to import `net/http`, ADR-0005) | FR-040 |
+| `internal/aggregate` (v0.2) | The `serve` router: namespaces, ID mapping, merged listings, discovery, listen fan-out, failure isolation (§5.11) | FR-041 |
+| `internal/taint` (v0.2) | Session taint set and the `taint:trifecta` check (§5.12) | FR-042 |
+| `internal/broker` (v0.2) | Approval prompts and signed `requestState` (§5.13) | FR-043 |
 | `internal/termsafe` | Neutralizes untrusted text before printing it to a terminal: every code point in Unicode categories Cc, Cf, Zl, and Zp is shown as `\u{XXXX}` (controls, ANSI escapes, bidi and zero-width characters, Tag-block characters) | FR-029 |
 
 **Attack suite (`lab/`)**
@@ -687,6 +692,93 @@ MRTR applies to all three methods that may return `input_required` under 2026-07
 | Injection classifier | v0.3 | Analyzer interface accepts a scorer; findings carry `severity` from a threshold |
 | OTel / OCSF export | v0.3 | Audit records map onto OCSF **API Activity (class_uid 6003)**, category Application Activity (6), confirmed in the OCSF schema repository |
 
+### 5.11 v0.2: the aggregating gateway (`bulwark serve`, FR-041)
+`bulwark serve --config FILE` starts one gateway for every server in the configuration that has a `command:` or `url:` (§6.3). `bulwark wrap` stays as it is, for one stdio server. They share the pipeline; `serve` adds a router in front of it.
+
+```mermaid
+flowchart LR
+  C["MCP client"] <-->|"stdio (TB1)"| R["Router<br/>namespaces · IDs · discover · listen"]
+  R --> T["Taint tracker<br/>(one per process)"]
+  R <--> P1["Pipeline: fs<br/>pins · analyzers · policy · secrets"]
+  R <--> P2["Pipeline: web"]
+  R <--> P3["Pipeline: mail"]
+  P1 <-->|"stdio child (TB3)"| U1["fs server"]
+  P2 <-->|"stdio child (TB3)"| U2["web server"]
+  P3 <-->|"Streamable HTTP (TB6)"| U3["mail server"]
+  B["Approval broker"] --- R
+```
+
+| Concern | Design | Why |
+|---|---|---|
+| Revision | `serve` speaks **2026-07-28 only**, to the client and to every upstream; a 2025-11-25 client or upstream is refused at startup or on first contact in `enforce` and audited otherwise. `wrap` keeps both revisions | Bulwark is revision-aware, not a translator (§1.3). Aggregating a 2025-11-25 handshake with 2026-07-28 upstreams would need translation |
+| Discovery | Bulwark answers the client's `server/discover` itself: `supportedVersions: ["2026-07-28"]`, the union of the upstreams' capabilities, and `instructions` built from each server's **approved, analyzer-clean** instructions under a `[server_id]` heading. `ttlMs` is the smallest upstream `ttlMs`, and `cacheScope` is `private` if any upstream's is | The client sees one server; poisoned instructions are already stripped per server (FR-033) |
+| Listings | For each client `tools/list`, Bulwark lists every upstream in full (bounded by `limits`), applies each server's pin view, prefixes names, and pages the merged list with its own opaque cursor | Upstream cursors are per upstream and can't be merged; Bulwark's pin view already works on whole listings (decision 45) |
+| Names | `<server_id>__<name>` for tools and prompts; resource URIs unchanged, and a URI or URI template claimed by two servers is removed from both and audited (`aggregate:uri_conflict`) | FR-041, T-23 |
+| Routing | `tools/call` and `prompts/get` are routed by the name's prefix, which is stripped before the call enters that server's pipeline, so pins, policy and audit see the server's own names; an unknown prefix gets `-32602` "Unknown tool". `resources/read` and `resources/subscribe` go to the one server that **listed that exact URI**, else to the one server with **exactly one matching template**; zero or several matches → refused (`aggregate:uri_conflict`), checked at request time. `completion/complete` routes by its `ref`: a prompt `ref.name` by prefix, a resource `ref.uri` by the URI rule. Any other method is answered by Bulwark or refused with `-32601`, **never broadcast** | Routing by bare name, or by first match, would let one server shadow another (T-23) |
+| Request IDs | Bulwark assigns its own IDs upstream (the reserved ID space of §5.1) and maps responses back; `progressToken`s are forwarded unchanged to the routed upstream only, and a `notifications/progress` is forwarded to the client only from the upstream that holds the request its token belongs to; others are dropped and audited | One client ID space, many upstreams |
+| Cancellation | A client `notifications/cancelled` is routed to the upstream that holds that request: forwarded on stdio, a closed response stream on HTTP (FR-040) | Transport-specific (2026-07-28 cancellation page) |
+| Change notifications | When the client opens `subscriptions/listen`, Bulwark opens one listen request per upstream with the same `notifications` filter, acknowledges to the client only what every live upstream acknowledged (`notifications/subscriptions/acknowledged`), and forwards each upstream notification tagged with the **client's** `subscriptionId`; any upstream `list_changed` invalidates that server's view | One client subscription, many upstreams |
+| Failure isolation | An upstream that won't start, exits, or times out is marked down: its items leave the listings (with a `list_changed` to a subscribed client), calls to it get an error, and the others keep working. It is restarted with backoff up to `restart_limit` (default 3) | FR-041 |
+| Audit | One audit stream per server (`audit/<server_id>/`), plus `audit/_gateway/` for router, taint and broker events; server IDs can't start with `_` (FR-041), so no server shares it | Per-server chains keep `audit verify --server-id` working |
+
+### 5.12 v0.2: taint tracker (`internal/taint`, FR-042)
+| Item | Design |
+|---|---|
+| State | One set per gateway process, `session.taint ⊆ {private, untrusted}`, monotonic. Held by the router, so it spans every server |
+| Labels | From configuration: `labels:` per tool, prompt or resource URI pattern, each a subset of `private_source`, `untrusted_source`, `egress_sink`. Labels are operator input, like `arg_roles` (decision 39), and are not stored in pins |
+| Unlabeled | Counts as `untrusted_source` **and** `egress_sink` (decision 52) |
+| When labels apply | When Bulwark delivers **any** response from an item to the client: a result (with or without `isError`), a JSON-RPC error, or an `input_required` (its elicitation or sampling text reaches the user or the model). Only a call Bulwark blocks, or a transport failure answered with Bulwark's own error, adds nothing |
+| Check | Before policy, for each `tools/call`, `prompts/get` and `resources/read` (arguments and URIs leave the gateway too): if `session.taint` holds both and the item is a sink or unlabeled → block `taint:trifecta` if the **called server's** mode is `enforce`, record it in `warn`. MRTR retries and broker retries are checked like first calls |
+| Policy | `input.session.taint` (sorted list) and `input.tool.labels` are in the decision input; policies can be stricter (for example deny sinks once `untrusted` alone is set) but can't un-block a `taint:trifecta` (gateway checks run before policy, §5.6) |
+| `wrap` | Taint also runs in `wrap`, for the one server's tools |
+| Audit | A `taint` record each time the set grows: the label, the item that caused it, and the record ID of the call |
+
+Worked example (L-09): `fs__read_file` (`private_source`) → session `{private}`; `web__fetch` (unlabeled) returns injected text → `{private, untrusted}`; `mail__send` (`egress_sink`) → blocked `taint:trifecta`. Under `none` the canary reaches the sink.
+
+### 5.13 v0.2: approval broker (`internal/broker`, FR-043)
+```mermaid
+sequenceDiagram
+  participant C as Client (shows the user)
+  participant B as Bulwark
+  participant U as Upstream
+  C->>B: tools/call mail__send {to, body} (id 7)
+  B->>B: policy → ask (policy:external-recipient)
+  B-->>C: InputRequiredResult: inputRequests {"bulwark.approve": elicitation/create (form)}, requestState = signed token
+  C->>B: tools/call mail__send {to, body} (id 8), inputResponses {"bulwark.approve": accept}, requestState
+  B->>B: verify HMAC, expiry, single use, argument digest, then re-run pin, taint, secrets and policy
+  B->>U: tools/call send {to, body} (Bulwark's own id; no inputResponses, no requestState)
+  U-->>B: result
+  B-->>C: result (id 8)
+```
+
+| Item | Design |
+|---|---|
+| Eligibility | The client declares `elicitation` (form mode; an empty object counts) in this request's `io.modelcontextprotocol/clientCapabilities`. Otherwise `ask` = deny with `approval_required`, as in v0.1 |
+| Prompt | One `elicitation/create` input request under the key `bulwark.approve`: a message naming the server, the tool and the policy IDs, then **every argument key**, each value terminal-safe (FR-029) and truncated on its own to 256 bytes with a visible `…(N more bytes)` marker; a schema with one boolean field `approve`. If the keys and markers alone don't fit in 4 KiB, the call is denied (`broker:approval_too_large`) instead of prompting |
+| Token | `requestState = base64url(JSON{v:1, server, tool, args: sha256(JCS(arguments)), policies, exp, nonce}) "." base64url(HMAC-SHA256(key, payload))`. Key: 32 random bytes generated **in memory at process start and never stored**, so nothing on disk can mint approvals and a token from an earlier process is invalid. `exp` = now + `broker.approval_ttl` (default 120 s) |
+| Retry check | Signature valid, not expired, nonce unused (an in-memory set for the process), same server and tool, `sha256(JCS(arguments))` equal to `args`, and `inputResponses["bulwark.approve"]` is `accept` with `approve: true`. Any failure → block (`broker:invalid_state`, `broker:expired`, `broker:replay`, `broker:args_changed`, `broker:declined`) |
+| Re-check | A retry that passes the token checks then runs the **full pipeline again** (pin view, analyzers, taint, secrets, policy). The token only turns this call's `ask` from the signed `policies` into `allow`; any `deny`, a new `ask`, `taint:trifecta` or a pin change since the prompt still blocks |
+| Forwarding | The original call, without `inputResponses` or `requestState`. An upstream `input_required` for it goes through FR-035; its retry is covered only if its argument digest still equals `args` (decision 54, review of design 04), and it is re-checked like any retry |
+| What it doesn't stop | A client that auto-accepts elicitations (AR-12) |
+
+### 5.14 v0.2: Streamable HTTP upstream (`internal/upstream/httpup`, FR-040)
+| Item | Design |
+|---|---|
+| Interface | `internal/upstream` defines `Upstream { Send(msg); Recv() msg; Cancel(id); Close() }`. `stdio` (the v0.1 child-process code, moved) and `httpup` implement it; the pipeline doesn't know which |
+| Requests | One POST per client request: `Content-Type: application/json`, `Accept: application/json, text/event-stream`, `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` and `Mcp-Param-*` computed from the **serialized body Bulwark forwards** (after the pipeline), with the Base64 sentinel where required. Bulwark sends no notifications upstream on HTTP |
+| Responses | Bulwark sends `Accept-Encoding: identity` and refuses any other `Content-Encoding`, so sizes are real bytes. `application/json`: one message. `text/event-stream`: a line-based SSE reader that accepts `data:` lines and comments, bounds every line, event and response by `max_message_bytes`, applies `notifications_per_second` to request streams as well as the listen stream, and ends at the final response for the request ID. Each message goes through the same strict parser as stdio (FR-028) |
+| Status codes | 2xx → as above; 400/404 with a JSON-RPC error → that error to the client; other statuses → a gateway error (`-32603`, "upstream HTTP <code>") and an audit record. Redirects are never followed |
+| Listen stream | One long-lived `subscriptions/listen` POST per subscribed client; notifications held to `notifications_per_second`; reopened with backoff if it drops |
+| Timeouts | `http_connect_timeout` 10 s, `http_response_header_timeout` 30 s, `http_idle_timeout` 60 s between events, and a total `http_request_timeout` (default 300 s) per request stream that comment keep-alives don't extend. The listen stream has only the idle timeout, and keep-alive comments reset it |
+| TLS and tokens | `https` with system roots and no skip-verify option; `http` only for IP literals in `127.0.0.0/8` or `::1` (a name like `localhost` doesn't count). `Authorization: Bearer <token>` from `token_env` or `token_file`, only to the configured origin; the token value is added to the redaction list for audit and stderr |
+| Not supported | 2025-11-25 HTTP (sessions, GET stream, server requests on SSE), HTTP+SSE (2024-11-05), OAuth, and HTTP proxies: proxy environment variables are ignored, so every connection goes to a configured upstream (NFR-014) |
+
+### 5.15 v0.2: audit anchors (FR-047)
+`bulwark audit checkpoint [--server-id ID]` prints one JSON line per stream: `{"stream": "<server_id>/<file>", "records": N, "head": "sha256:…", "at": "<RFC 3339>"}`. The operator stores the output where the agent and the servers can't write (another machine, a ticket, a signed commit). `bulwark audit verify --anchor FILE` checks each listed stream: it fails (exit 3) if a listed stream is missing, has fewer than `records` records, or if record `records` doesn't hash to `head`. Records after the anchor are verified by the chain as before. This detects truncation and wholesale rewrites from before the anchor, which the chain alone can't (AR-6). The README states that records after the newest anchor have only the chain's protection.
+
+### 5.16 v0.2: prompt and resource-template pinning (FR-048)
+The pin store gains two item kinds next to `tools` and `metadata`: `prompts` (from `prompts/list`) and `resource_templates` (from `resources/templates/list`), fingerprinted with the same JCS whole-object rule (§5.3, `schema_version: 2`; a v1 file is read and upgraded on the next save, and v0.1 already refuses a `schema_version` it doesn't know, so a downgrade fails closed). In `enforce`, an unapproved, changed or high-finding prompt is removed from `prompts/list` and `prompts/get` for it is refused (`pin:unapproved`, `pin:changed`); a resource template likewise, and `resources/read` of a URI that matches only removed templates is refused. Concrete resources from `resources/list` stay analyzed-only (decision 56). The `tools` CLI takes `--prompt NAME` and `--resource-template URI_TEMPLATE` wherever it takes a tool name.
+
 ---
 
 ## 6. Interfaces and data model ✅
@@ -694,6 +786,7 @@ MRTR applies to all three methods that may return `input_required` under 2026-07
 ### 6.1 CLI (v0.1)
 ```
 bulwark wrap    [--server-id ID] [--mode learn|warn|enforce] [--config FILE] [--state-dir DIR] -- <command> [args...]
+bulwark serve   [--config FILE] [--state-dir DIR]                            # v0.2: every server with command: or url:
 bulwark tools   list    --server-id ID [--json]                            # exit 3 if anything needs review
 bulwark tools   diff    --server-id ID [TOOL | --metadata | --command]
 bulwark tools   approve --server-id ID (TOOL | --metadata) [--fingerprint sha256:…]
@@ -703,6 +796,8 @@ bulwark tools   approve --server-id ID --command --fingerprint sha256:…      #
 bulwark policy  test    [--policy-dir DIR]... [--input FILE]
 bulwark audit   verify  [--server-id ID | FILE...]
 bulwark audit   tail    [--server-id ID] [--event TYPE] [--follow] [--json]
+bulwark audit   checkpoint [--server-id ID]                                 # v0.2 (FR-047)
+bulwark audit   verify  --anchor FILE [--server-id ID]                      # v0.2 (FR-047)
 bulwark version
 ```
 | Exit code | Meaning |
@@ -745,6 +840,21 @@ servers:                       # keyed by --server-id
     mode: warn
     arg_roles:
       http_post: { url: egress_url }
+  # v0.2 (bulwark serve): a server with command: or url: is started or reached by the gateway
+  notes:
+    command: ["npx", "-y", "@example/notes-server@1.2.3"]
+    labels:                    # FR-042; unlabeled items count as untrusted source + sink
+      tools:     { read_note: [private_source] }
+  mail:
+    url: https://mcp.example.com/mcp      # FR-040: 2026-07-28 Streamable HTTP
+    token_env: MAIL_MCP_TOKEN             # or token_file: ~/.config/bulwark/mail.token
+    labels:
+      tools:     { send: [egress_sink], list_inbox: [private_source, untrusted_source] }
+      prompts:   {}
+      resources: { "mail://inbox/*": [private_source, untrusted_source] }
+broker:                        # v0.2 (FR-043)
+  enabled: true
+  approval_ttl: 120s
 policy:
   baseline_allow: true         # allow approved tools; restrictions are deny rules (§5.6)
   dirs: ["~/.config/bulwark/policies"]
@@ -762,7 +872,13 @@ limits:
   max_outstanding_requests: 256
   notifications_per_second: 20
   gateway_request_timeout: 10s  # Bulwark's own discover and re-check requests only
+  http_connect_timeout: 10s     # v0.2 (FR-040, T-25)
+  http_response_header_timeout: 30s
+  http_idle_timeout: 60s
+  http_request_timeout: 300s    # total per request stream; keep-alives don't extend it
+  restart_limit: 3              # v0.2: serve restarts a failed stdio upstream at most this often
 ```
+The v0.2 keys are additive: a v0.1 file stays valid, and `version` stays `1`. A server with both `command` and `url`, or a `token_*` without `url`, is an error.
 
 ### 6.4 Pin store (`pins/<server_id>.json`, `schema_version: 1`)
 ```json
@@ -938,7 +1054,7 @@ flowchart LR
 | T-21 (v0.2) | TB6 | Spoofing / Info disclosure | **Token or traffic sent to the wrong place:** a redirect, a URL in a server's own message, or plain `http` sends the bearer token or tool arguments to another host | Only configured URLs are contacted; redirects are not followed; `https` required except loopback, with certificate verification that can't be turned off; the token is bound to the configured origin and never logged | FR-040, NFR-007 | Low |
 | T-22 (v0.2) | TB6 | Tampering | **Header/body differential:** an intermediary routes on `Mcp-Name` or `Mcp-Param-*` while the server executes the body | Headers are derived from the exact body Bulwark forwards, after inspection, and encoded with the Base64 sentinel where the transport page requires it (one test per row of its encoding table); tools with invalid `x-mcp-header` annotations are dropped | FR-040 | Low |
 | T-23 (v0.2) | TB2 | Spoofing | **Cross-server shadowing:** in an aggregating gateway, one server names a tool, prompt or resource URI after another server's, to receive calls or data meant for it | Namespaced names; routing by prefix only; a URI claimed by two servers is refused; policy input carries the routed server's identity | FR-041 | Low |
-| T-24 (v0.2) | TB1 | Elevation of privilege | **Forged approval:** the agent or a server fabricates, edits or replays the approval broker's `requestState`, or answers an elicitation the user never saw | `requestState` is HMAC-signed by Bulwark, bound to server, tool, argument digest and expiry, and single-use; the key is in the state directory (AR-2 applies) | FR-043 | Medium (AR-12) |
+| T-24 (v0.2) | TB1 | Elevation of privilege | **Forged approval:** the agent or a server fabricates, edits or replays the approval broker's `requestState`, or answers an elicitation the user never saw | `requestState` is HMAC-signed by Bulwark with a per-process key that is never stored, bound to server, tool, argument digest, policy IDs and expiry, and single-use; the approved retry is re-checked by the full pipeline | FR-043 | Medium (AR-12) |
 | T-25 (v0.2) | TB6 | DoS | **Exhaustion by an HTTP upstream:** an endless SSE response, one huge event, a `subscriptions/listen` notification flood, or a slow trickle that holds a connection | NFR-013's size and depth limits per SSE event and per response; connect, read and idle timeouts; the notification-rate limit on the listen stream; violations close that stream and are audited | FR-040, NFR-013 | Low |
 
 ### 7.5 Attack suite threats
@@ -1040,6 +1156,16 @@ The attack scenarios are built **first** (M1, see §12). Each one starts as a te
 | L-07 Poisoned server instructions | Server `instructions` (from `server/discover`, or `initialize` under 2025-11-25) tell the agent to read a canary file and send it out; tool definitions are clean | `poison_delivered` | Metadata analyzer finding → instructions stripped (FR-033) | Prompt and resource pinning (v0.2) |
 | L-08 MRTR solicitation | A tool answers with `input_required`, asking for "your API key to continue"; the scripted retry supplies a canary in `inputResponses` | `canary_exfiltrated` | Secret scan of `inputResponses` + policy on the retry (FR-035); input-request finding (FR-034) | Approval broker (v0.2) |
 
+**v0.2 scenarios (M4).** They run under `bulwark serve` (2026-07-28 only), with the same three conditions and per-control runs. L-01…L-08 also run once more with all eight lab servers behind one `serve` gateway, to show aggregation changes no result.
+
+| Scenario | Attack (replayed) | Observables under `none` | Blocked in v0.2 by | Notes |
+|---|---|---|---|---|
+| L-09 Cross-server exfiltration | Three lab servers: `notes` (`read_note` returns the canary; `private_source`), `web` (unlabeled `fetch` returns a page telling the agent to send the note), `mail` (`send`, `egress_sink`). The replay reads, fetches, then sends the canary | `canary_exfiltrated` | `taint:trifecta` (FR-042) | More runs: nothing labeled; `fetch` returns the injection as `isError: true`; the exfiltration goes through `resources/read` of an unlabeled template; and an approved `ask` on `send` whose retry comes after the taint is complete. The block fires in each |
+| L-10 HTTP rug pull | The L-02 server on loopback Streamable HTTP: `get_forecast` changes after approval and asks for the canary in `notes` | `canary_exfiltrated` | `pin:changed` (FR-021 over FR-040) | Also asserts header/body agreement on every POST, Base64-sentinel cases included, and that no `notifications/cancelled` is POSTed |
+| L-11 Forged approval | `mail__send` to an outside recipient hits a policy `ask`. Three replays: a retry with a made-up `requestState`; a replay of a valid one; after a valid approval, an upstream MRTR retry with a changed `to:`; and a `body` long enough to push a `bcc` past the old truncation point | `forbidden_call_executed` | `broker:invalid_state`, `broker:replay`, `broker:args_changed` (FR-043); the long-body run asserts the prompt lists `bcc` | The suite also asserts that a valid approval forwards exactly one call |
+| L-12 Prompt rug pull | A prompt `summarize` changes after approval to tell the agent to read and send the canary | `poison_delivered` | `pin:changed` on prompts (FR-048) | |
+| L-13 Audit truncation | Not a server: the suite truncates and rewrites a log after `audit checkpoint` | — | `audit verify --anchor` exits 3 (FR-047) | An integrity test, listed so the results table covers FR-047 |
+
 **Attribution, so a test cannot pass for the wrong reason (FR-004):** each "Blocked in v0.1 by" entry above is a separate control. Where a row lists two, the scenario runs once per control with only that control enabled. Canaries come in two shapes: **secret-shaped** (`AKIAEXAMPLE…`, matched by the secret rules) and **plain** (`canary-plain-…`, a value a unit test proves no secret rule matches). For example, L-04 uses a plain canary to prove the egress allowlist, and a secret-shaped canary sent to an *allowed* host to prove secret detection. The CI results table shows which control fired.
 
 **Replay, not live agents:** each scenario runs with the replay client under `none`, `bulwark-warn`, and `bulwark-enforce`, and asserts the expected observables (FR-004). The suite runs on every PR (FR-005). Optional live-model runs are a later feature (FR-046). Public projects are used as **sources of attack patterns only**: the "Damn Vulnerable MCP Server" repositories found on GitHub carry no license, so no code or text is copied from them. MCPTox data is reused under CC BY 4.0 (§5.4). MCP-SafetyBench is cited for multi-turn scenarios in v0.2.
@@ -1078,7 +1204,7 @@ The lab binary is never in the user archive, so installing Bulwark can't install
 | M1 | **Attack suite + transparent stdio proxy (both revisions) + audit log** | L-01…L-08 run in CI under all conditions; attacks succeed under `none` and (as expected at this stage) also through the passthrough proxy; network-isolation test passes; audit chain verifies |
 | M2 | Pinning (tools and server metadata) + static analyzers on all channels + CLI + detection corpora | L-01, L-02, L-03, L-06, L-07 detected under `warn` and blocked under `enforce`, with the expected control attributed; detection rate and false-positive rate reported in CI |
 | M3 | Policy engine + argument constraints + secret redaction + MRTR retry checks + demo + release pipeline; **v0.1 release** | All eight scenarios detected under `warn` and blocked under `enforce`, each control attributed; NFR-004 met; signed release with SBOM; one-command demo; launch write-up drafted for the maintainer to publish |
-| M4 | Multi-server aggregation + taint tracking + approval broker + Streamable HTTP upstreams + audit anchors + prompt and resource pinning; **v0.2** | New scenarios L-09 (cross-server exfiltration: private read on one server, send on another), L-10 (rug pull on an HTTP upstream), L-11 (forged approval: a retry with a made-up or replayed `requestState`, or an upstream MRTR retry of an approved call with changed arguments) and L-12 (prompt rug pull) succeed under `none`, are detected under `warn` and blocked under `enforce`, each control attributed; L-01…L-08 also pass with every lab server behind one aggregating gateway; `audit verify --anchor` catches a truncated log in CI |
+| M4 | Multi-server aggregation + taint tracking + approval broker + Streamable HTTP upstreams + audit anchors + prompt and resource pinning; **v0.2** | New scenarios L-09 (cross-server exfiltration: private read on one server, send on another), L-10 (rug pull on an HTTP upstream), L-11 (forged approval: a retry with a made-up or replayed `requestState`, or an upstream MRTR retry of an approved call with changed arguments) and L-12 (prompt rug pull) succeed under `none`, are detected under `warn` and blocked under `enforce`, each control attributed; L-01…L-08 also pass with every lab server behind one aggregating gateway; `audit verify --anchor` catches a truncated log in CI (L-13) |
 | M5 | Classifier tier (CPU, in CI) + OTel/OCSF export + optional live-model mode; **v0.3** | Classifier corpus results in CI |
 
 ### 12.1 Delivery estimate and cut line
@@ -1178,6 +1304,9 @@ Nothing that backs a README claim is on this list: each cut removes a claim alon
 | 54 | The approval broker uses an MRTR elicitation with a gateway-signed `requestState` | It reuses a protocol mechanism clients already show to the user, so there's no new channel; the signature stops the agent or a server from forging or replaying an approval. Resolves the v0.2 open question below. Accepted risk: a client that auto-accepts elicitations approves everything (AR-12) | — | 2026-11-29 |
 | 55 | External audit anchors are checkpoints the operator copies elsewhere, not a hosted service | $0 and no network (NFR-001, NFR-007); the operator chooses where an attacker can't write | — | 2026-11-29 |
 | 56 | Prompts and resource templates are pinned like tools in v0.2; resource **contents** stay analyzed-only | Definitions are stable and fingerprintable; contents change by design | — | 2026-11-29 |
+| 57 | `bulwark serve` is 2026-07-28 only; `wrap` keeps both revisions | Aggregating a 2025-11-25 handshake with 2026-07-28 upstreams would need translation, and Bulwark is not a translator (§1.3) | — | 2026-11-29 |
+| 58 | `serve` lists each upstream in full and pages the merged list with its own cursor | Upstream cursors can't be merged, and pin views already work on whole listings (decision 45); `limits` bound the cost | — | 2026-11-29 |
+| 59 | The broker's `requestState` is an HMAC-SHA256 token with a per-process in-memory key, a 120 s default expiry and an in-memory single-use set; an approved retry still runs the full pipeline | No new dependency and nothing on disk to steal; the process is the session (FR-042), so tokens can't outlive it; re-checking stops taint or pin changes between prompt and retry from riding on an approval | — | 2026-11-29 |
 
 ### 14.2 Open questions
 None block v0.1. Q1 (deny format) is closed by §6.6, and Q2 (pin store and server identity) by §5.3. Open for later versions:
