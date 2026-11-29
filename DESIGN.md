@@ -4,7 +4,7 @@
 | Field | Value |
 |---|---|
 | Status | **Approved on merge of design 03.** Design review 1 passed: [docs/reviews/design-review-1.md](docs/reviews/design-review-1.md). §8 is a v0.3 placeholder by design |
-| Version | 0.11.17 |
+| Version | 0.11.18 |
 | Last updated | 2026-11-29 |
 | Idea brief | [IDEA.md](IDEA.md) |
 | Reviewers | Staff security engineer, SRE, ML engineer (roles) |
@@ -33,6 +33,7 @@
 | 0.11.9 | 2026-11-27 | Spec 006: derived values are lists of objects with `null` for unparseable or absent values; no IDNA; policies type-checked against the input schema; a policy load error stops `wrap` in every mode; `-32011` for blocked MRTR retries on prompts and resources (§5.6, §6.6; decisions 40–42) |
 | 0.11.10 | 2026-11-27 | Spec 007: secret rules copied from gitleaks at a pinned commit (§5.5); canary format fixed to the real AWS key alphabet (§6.7) |
 | 0.11.11 | 2026-11-27 | Corpora are downloaded and hash-checked in CI, never committed (§5.4; decision 43, maintainer) |
+| 0.11.18 | 2026-11-29 | §11: the Windows pin store lock is `LockFileEx` (released on crash, so no stale-lock breaking), and its tests run on a Windows CI job |
 | 0.11.17 | 2026-11-29 | Spec 007 built: gitleaks rules at the pinned commit (stripe restricted to `live`); requests denied, results redacted; base64 skipped only for image/audio `data` and resource `blob`. Specs 001–007 Done: all 57 suite cells live |
 | 0.11.16 | 2026-11-29 | Spec 006 built: OPA v1.22.4 with the 11 nondeterministic built-ins removed (golden test), input schema checked at load (the root schema entry), `bulwark policy test`; the replay's `{{previous.text}}` passes a read result on, as a hijacked agent would (L-01 policy run) |
 | 0.11.15 | 2026-11-29 | Spec 005 built: threat T-20 (self-approval by the agent, §7.4); `tools diff --command`; exit code 3 for `tools list` and refused approvals (§6.1); with no approved `command_digest`, the command row is `pending` and tools are judged on their own fingerprints, matching the gateway |
@@ -1019,7 +1020,7 @@ The attack scenarios are built **first** (M1, see §12). Each one starts as a te
 
 ## 11. Deployment and packaging ✅
 
-**Distribution (v0.1):** a single static binary (`CGO_ENABLED=0`), built for linux/amd64, linux/arm64, darwin/amd64, and darwin/arm64. Windows/amd64 is built but not tested in CI (NFR-010).
+**Distribution (v0.1):** a single static binary (`CGO_ENABLED=0`), built for linux/amd64, linux/arm64, darwin/amd64, and darwin/arm64. Windows/amd64 is built; in CI only the pin store tests (`internal/registry`) run on Windows (NFR-010).
 
 | Release asset | Contents | For |
 |---|---|---|

@@ -23,6 +23,16 @@ jobs:
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
       - name: Example policy tests (spec 006 AC-19)
         run: go run ./cmd/bulwark policy test --policy-dir examples/policies
+  windows:
+    # The pin store lock has its own Windows code (LockFileEx), so its tests run there too.
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go test ./internal/registry
   meta:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
