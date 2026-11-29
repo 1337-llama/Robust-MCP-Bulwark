@@ -71,9 +71,11 @@ Download the Linux x86-64 demo archive and its signed checksums from a [release]
 VERSION=v0.1.0-rc.1
 ```
 
+<!-- download:begin -->
 ```bash
 gh release download "$VERSION" -R 1337-llama/robust-mcp-bulwark -p "bulwark-demo_${VERSION#v}_linux_amd64.tar.gz" -p checksums.txt -p checksums.txt.sigstore.json
 ```
+<!-- download:end -->
 
 Check that the files were built by this repository's release workflow, then run the demo. CI runs exactly these commands on every release before publishing it:
 
@@ -87,7 +89,7 @@ cosign verify-blob --bundle checksums.txt.sigstore.json --certificate-oidc-issue
 ```
 
 ```bash
-gh attestation verify "bulwark-demo_${VERSION#v}_linux_amd64.tar.gz" -R 1337-llama/robust-mcp-bulwark
+gh attestation verify "bulwark-demo_${VERSION#v}_linux_amd64.tar.gz" -R 1337-llama/robust-mcp-bulwark --signer-workflow 1337-llama/robust-mcp-bulwark/.github/workflows/release.yml
 ```
 
 ```bash
