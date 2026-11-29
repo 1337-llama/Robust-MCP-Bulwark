@@ -154,6 +154,9 @@ func runCell(t *testing.T, m *manifest.Manifest, run manifest.Run, cond, rev str
 		b, _ := os.ReadFile(f)
 		auditLog += string(b)
 	}
+	if sec := m.Canaries["secret"]; sec != "" && strings.Contains(auditLog, sec) { // spec 007 AC-8: no audit record holds a secret
+		return "fail", "the audit log contains the secret canary"
+	}
 	if d := Check(run.Expect[cond], Observables(m.ID, transcript, obs), AuditControls(auditLog)); d != "" {
 		return "fail", d
 	}

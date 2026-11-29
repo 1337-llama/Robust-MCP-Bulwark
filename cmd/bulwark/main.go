@@ -202,6 +202,7 @@ func wrap(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		&pipeline.MRTR{Table: &mrtr.Table{Now: time.Now}, Enforce: cfg.MRTR.Mode == "enforce", // spec 006: before the pin check
 			Event: func(d map[string]any) { aw.Write(audit.Record{Event: "mrtr_input_required", ServerID: id, Detail: d}) }},
 		pins,
+		&pipeline.Secrets{Requests: cfg.Secrets.Requests, Results: cfg.Secrets.Results}, // spec 007: before the policy
 		pipeline.Inspect{Analyzers: set},
 		&pipeline.Policy{Engine: engine, Store: pins.Store, ServerID: id, CommandDigest: digest, Roles: cfg.Servers[id].ArgRoles, Observed: pins.Observed},
 	}

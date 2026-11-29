@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Ready (on merge of this PR) |
+| Status | Done |
 | Traces to | FR-001, FR-002, FR-003, FR-004, FR-005, FR-008, NFR-001, NFR-002, NFR-003, NFR-008, NFR-009, NFR-010; threats T-L1, T-L2, T-L3 |
 | Milestone | M1 |
 | Depends on | DESIGN.md v0.11.1 (approved) |

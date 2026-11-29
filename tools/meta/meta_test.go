@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 )
 
 func write(t *testing.T, root string, files map[string]string) {
@@ -156,5 +158,52 @@ func TestBaselineChange(t *testing.T) {
 	}
 	if baselineChange(b, "just rules") == "" || baselineChange(b, "baseline-change:") == "" {
 		t.Error("a baseline change needs a reason")
+	}
+}
+
+// Verifies: NFR-008, NFR-009, NFR-010 (spec 001 AC-22 to AC-24: the suite runs twice and compares results; PR jobs are capped at 10 minutes; Linux and macOS run on every PR)
+func TestWorkflows(t *testing.T) {
+	var wf struct {
+		On   map[string]any `yaml:"on"`
+		Jobs map[string]struct {
+			RunsOn  string `yaml:"runs-on"`
+			Timeout int    `yaml:"timeout-minutes"`
+			Steps   []struct {
+				Run string `yaml:"run"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	for _, name := range []string{"suite.yml", "ci.yml"} {
+		b, err := os.ReadFile("../../.github/workflows/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := yaml.Unmarshal(b, &wf); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := wf.On["pull_request"]; !ok {
+			t.Errorf("%s does not run on pull requests", name)
+		}
+		for job, j := range wf.Jobs {
+			if j.Timeout == 0 || j.Timeout > 10 {
+				t.Errorf("%s job %s: timeout-minutes %d, want <= 10 (NFR-009)", name, job, j.Timeout)
+			}
+		}
+		if name != "suite.yml" {
+			continue
+		}
+		oses, compare := map[string]bool{}, false
+		for _, j := range wf.Jobs {
+			oses[strings.SplitN(j.RunsOn, "-", 2)[0]] = true
+			for _, s := range j.Steps {
+				compare = compare || strings.Contains(s.Run, "ci-summary\" -compare")
+			}
+		}
+		if !oses["ubuntu"] || !oses["macos"] {
+			t.Errorf("suite.yml runs on %v, want Linux and macOS (NFR-010)", oses)
+		}
+		if !compare {
+			t.Error("suite.yml does not compare two suite runs (NFR-008)")
+		}
 	}
 }
