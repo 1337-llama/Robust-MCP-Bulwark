@@ -4,7 +4,7 @@
 |---|---|
 | Status | Proposed (design 04) |
 | Date | 2026-11-29 |
-| Design sections | DESIGN.md §1.2.1, §2, §7.4 (T-21, T-22), §14 decisions 48–50 |
+| Design sections | DESIGN.md §1.2.1, §2, §7.4 (T-21, T-22), §14 decisions 48–50; T-25 |
 | Requirements affected | FR-040, NFR-007, NFR-014 |
 
 ## Context
@@ -22,9 +22,11 @@ Remote MCP servers (SaaS tools, internal platforms) speak Streamable HTTP, so v0
 We will implement **option A**. Bulwark stays a stdio process for the client. For an upstream configured with `url:`, it acts as a Streamable HTTP **client** under revision 2026-07-28 only:
 
 - One package, `internal/upstream/httpup`, may import `net/http`. The import check (NFR-014) exempts only that package.
-- Only configured URLs are contacted. Redirects are not followed. `https` is required, except `http` to a loopback address (used by the lab).
+- Only configured URLs are contacted. Redirects are not followed. `https` is required, except `http` to a loopback address (used by the lab), and certificate verification can't be turned off.
+- A client's `notifications/cancelled` for an HTTP-routed request closes that request's response stream instead of being POSTed, as the transport page specifies.
+- Responses are held to NFR-013's limits per SSE event and per response, with connect, read and idle timeouts (T-25).
 - Authentication is an optional static bearer token per server, read from `token_env` or `token_file`. It is sent only to that server's origin and redacted from the audit log and stderr. No OAuth flow in v0.2.
-- The request metadata headers are derived from the body Bulwark forwards, after inspection, so headers and body can't disagree (T-22). A tool whose `x-mcp-header` annotations are invalid is dropped from listings, as the transport page requires of clients.
+- The request metadata headers are derived from the body Bulwark forwards, after inspection, so headers and body can't disagree (T-22), and `Mcp-Name` and `Mcp-Param-*` values use the Base64 sentinel encoding where the page requires it. A tool whose `x-mcp-header` annotations are invalid is dropped from listings, as the transport page requires of clients.
 - A server that answers only as 2025-11-25 is refused in `enforce` and audited in `learn` and `warn`, consistent with FR-036.
 
 ## Consequences
