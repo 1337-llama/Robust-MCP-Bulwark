@@ -74,6 +74,22 @@ func (r *router) resolveURI(uri string, templateString bool) (*conn, string) {
 	return r.resolveIn(uri, templateString, owners, tmpls)
 }
 
+// ownerOf resolves without listing: a server's reader must never wait on a
+// request of its own. After an invalidation it uses the previous index, which
+// is enough to tell that a URI belongs to another server (AC-15c).
+func (r *router) ownerOf(uri string) (*conn, string) {
+	r.snapMu.Lock()
+	res, tmpls := r.resIndex, r.tmplIndex
+	if res == nil {
+		res = r.staleRes
+	}
+	if tmpls == nil {
+		tmpls = r.staleTmpl
+	}
+	r.snapMu.Unlock()
+	return r.resolveIn(uri, false, res[uri], tmpls)
+}
+
 func (r *router) resolveIn(uri string, templateString bool, owners []string, tmpls []tmplOwner) (*conn, string) {
 	one := func(ids []string) (*conn, string) {
 		seen := map[string]bool{}

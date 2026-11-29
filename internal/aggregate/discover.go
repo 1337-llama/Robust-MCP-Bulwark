@@ -44,6 +44,9 @@ func (r *router) probe(ctx context.Context, c *conn) {
 	}
 	c.mu.Lock()
 	c.alive = reason == ""
+	if reason == "" {
+		c.caps = m.Root.Get("result").Get("capabilities")
+	}
 	c.mu.Unlock()
 	if reason != "" {
 		r.audit(audit.Record{Event: "server_down", Reason: reason, Detail: map[string]any{"server_id": c.id}})

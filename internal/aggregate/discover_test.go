@@ -55,12 +55,15 @@ type client struct {
 	got  chan map[string]any
 	done chan struct{}
 	rec  *recorder
+	r    *router
 }
 
 func open(t *testing.T, o Options) *client {
 	t.Helper()
 	c := &client{t: t, got: make(chan map[string]any, 256), done: make(chan struct{}), rec: &recorder{}}
 	o.Audit = c.rec
+	ready := make(chan struct{})
+	o.testHook = func(r *router) { c.r = r; close(ready) }
 	if o.Timeout == 0 {
 		o.Timeout = 2 * time.Second
 	}
@@ -68,6 +71,7 @@ func open(t *testing.T, o Options) *client {
 	outR, outW := io.Pipe()
 	c.in = inW
 	go func() { Run(context.Background(), o, inR, outW); outW.Close(); close(c.done) }()
+	<-ready
 	go func() {
 		br := bufio.NewReader(outR)
 		for {
