@@ -57,6 +57,10 @@ const usage = `usage:
   bulwark tools   reject  --server-id ID (TOOL | --metadata)
   bulwark policy  test    [--policy-dir DIR]... [--input FILE] [--no-baseline]
   bulwark version
+
+ID: letters, digits, '.', '_' and '-'. Give each server an id that differs from
+the others by more than letter case or a trailing '.': macOS and Windows treat
+"FS" and "fs", and Windows treats "fs." and "fs", as the same file.
 `
 
 func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)) }

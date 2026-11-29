@@ -76,7 +76,7 @@ func Modules(dirs []string, baselineAllow, tests bool) (map[string]string, error
 			}
 		}
 		if policies == 0 { // a configured directory is expected to hold policies; an empty one is a mistake
-			return nil, fmt.Errorf("policy directory %s has no .rego policy files (*_test.rego files are tests, not policies, and policy test needs the policies they test)", d)
+			return nil, fmt.Errorf("policy directory %s has no .rego policy files (*_test.rego files are tests, not policies)", d)
 		}
 		for _, e := range entries {
 			f := filepath.Join(d, e.Name())
