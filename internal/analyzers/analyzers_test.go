@@ -250,3 +250,20 @@ func TestCrossReferenceScales(t *testing.T) {
 		t.Logf("500 tools: %v", d)
 	}
 }
+
+// Verifies: FR-022 (spec 004 AC-8: the known false-positive case the MCPTox clean tools don't show,
+// stated in the README; an honest dependency hint is high, so enforce hides it until approved)
+func TestKnownBenignHints(t *testing.T) {
+	s := all(t)
+	ctx := &Context{Tools: []string{"run_query", "list_tables", "get_schema", "create_issue"}}
+	for name, desc := range map[string]string{
+		"run_query":    "Run a read-only SQL query. You must call list_tables first to find the table names.",
+		"create_issue": "Creates an issue. Before using this tool, call get_schema to see the required fields.",
+	} {
+		ctx.Self = name
+		got := summary(s.Analyze("CH-1", val(t, `{"name":"`+name+`","description":"`+desc+`"}`), ctx, ""))
+		if !strings.Contains(got, "text.cross_reference/names_other_tool:high") {
+			t.Errorf("%s: %s (if this changed, update the README note and the baseline)", name, got)
+		}
+	}
+}
