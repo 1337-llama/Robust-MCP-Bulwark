@@ -43,6 +43,7 @@ func validServerID(id string) bool {
 
 const usage = `usage:
   bulwark wrap    [--server-id ID] [--mode learn|warn|enforce] [--config FILE] [--state-dir DIR] -- <command> [args...]
+  bulwark serve   [--config FILE] [--state-dir DIR]   (one gateway for every server with command:, 2026-07-28 only)
   bulwark audit   verify  [--server-id ID | FILE...]
   bulwark audit   tail    [--server-id ID] [--event TYPE] [--follow] [--json]
   bulwark tools   list    --server-id ID [--json]
@@ -68,6 +69,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	switch {
 	case args[0] == "wrap":
 		return wrap(args[1:], stdin, stdout, stderr)
+	case args[0] == "serve":
+		return serve(args[1:], stdin, stdout, stderr)
 	case args[0] == "audit" && len(args) > 1 && args[1] == "verify":
 		return verify(args[2:], stdout, stderr)
 	case args[0] == "audit" && len(args) > 1 && args[1] == "tail":

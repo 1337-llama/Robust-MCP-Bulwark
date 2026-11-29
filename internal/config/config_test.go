@@ -39,10 +39,31 @@ secrets: {requests: audit}
 		"secret action": "version: 1\nsecrets: {results: deny}\n",
 		"duration":      "version: 1\npolicy: {eval_timeout: soon}\n",
 		"negative":      "version: 1\npolicy: {eval_timeout: -1s}\n",
+		"empty command": "version: 1\nservers: {fs: {command: []}}\n",
+		"empty argv[0]": "version: 1\nservers: {fs: {command: [\"\"]}}\n",
+		"command + url": "version: 1\nservers: {fs: {command: [x], url: \"https://mcp.example.com/mcp\"}}\n",
+		"restart limit": "version: 1\nlimits: {restart_limit: -1}\n",
 	} {
 		if _, err := Parse([]byte(bad)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// Verifies: FR-041 (spec 009 AC-1, AC-5: serve's fields, and servers in file order)
+func TestServeFields(t *testing.T) {
+	c, err := Parse([]byte("version: 1\nservers:\n  zeta: {command: [z, --flag]}\n  alpha: {mode: enforce}\n  mid: {url: \"https://mcp.example.com/mcp\"}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Order(); !reflect.DeepEqual(got, []string{"zeta", "alpha", "mid"}) {
+		t.Errorf("order %v", got)
+	}
+	if !reflect.DeepEqual(c.Servers["zeta"].Command, []string{"z", "--flag"}) || c.Servers["mid"].URL != "https://mcp.example.com/mcp" || c.Limits.RestartLimit != 3 {
+		t.Errorf("fields: %+v %+v", c.Servers, c.Limits)
+	}
+	if got := Default().Order(); len(got) != 0 {
+		t.Errorf("default order %v", got)
 	}
 }
 
@@ -59,13 +80,18 @@ func TestSchemaMatchesLoader(t *testing.T) {
 		t.Fatal(err)
 	}
 	check := func(where string, typ reflect.Type, props map[string]any) {
+		n := 0
 		for i := 0; i < typ.NumField(); i++ {
+			if typ.Field(i).Tag.Get("yaml") == "" || typ.Field(i).Tag.Get("yaml") == "-" {
+				continue // not read from the file
+			}
+			n++
 			if _, ok := props[strings.Split(typ.Field(i).Tag.Get("yaml"), ",")[0]]; !ok {
 				t.Errorf("%s: %s missing from the schema", where, typ.Field(i).Tag.Get("yaml"))
 			}
 		}
-		if len(props) != typ.NumField() {
-			t.Errorf("%s: schema has %d keys, loader %d", where, len(props), typ.NumField())
+		if len(props) != n {
+			t.Errorf("%s: schema has %d keys, loader %d", where, len(props), n)
 		}
 	}
 	top := map[string]any{}

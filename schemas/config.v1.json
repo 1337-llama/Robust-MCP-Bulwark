@@ -15,7 +15,9 @@
           "mode": {"enum": ["learn", "warn", "enforce"]},
           "pin_recheck_max_age": {"type": "string"},
           "pin_recheck_min_age": {"type": "string"},
-          "arg_roles": {"type": "object", "additionalProperties": {"type": "object", "additionalProperties": {"enum": ["fs_path", "egress_url", "recipient"]}}}
+          "arg_roles": {"type": "object", "additionalProperties": {"type": "object", "additionalProperties": {"enum": ["fs_path", "egress_url", "recipient"]}}},
+          "command": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+          "url": {"type": "string"}
         }
       }
     },
@@ -29,6 +31,7 @@
     "limits": {"type": "object", "additionalProperties": false, "properties": {
       "max_message_bytes": {"type": "integer", "minimum": 0}, "max_depth": {"type": "integer", "minimum": 0},
       "max_outstanding_requests": {"type": "integer", "minimum": 0}, "notifications_per_second": {"type": "integer", "minimum": 0},
-      "gateway_request_timeout": {"type": "string"}}}
+      "gateway_request_timeout": {"type": "string"},
+      "restart_limit": {"type": "integer", "minimum": 0}}}
   }
 }

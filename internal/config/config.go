@@ -22,13 +22,19 @@ type Config struct {
 	Secrets   Secrets           `yaml:"secrets"`
 	MRTR      MRTR              `yaml:"mrtr"`
 	Limits    Limits            `yaml:"limits"`
+	order     []string          // server IDs in file order (spec 009 AC-5, AC-6)
 }
+
+// Order returns the server IDs in the order the file lists them.
+func (c *Config) Order() []string { return c.order }
 
 type Server struct {
 	Mode             string                       `yaml:"mode"`
 	PinRecheckMaxAge Duration                     `yaml:"pin_recheck_max_age"`
 	PinRecheckMinAge Duration                     `yaml:"pin_recheck_min_age"`
 	ArgRoles         map[string]map[string]string `yaml:"arg_roles"`
+	Command          []string                     `yaml:"command"` // serve starts it (spec 009)
+	URL              string                       `yaml:"url"`     // a Streamable HTTP upstream (spec 012)
 }
 
 type Policy struct {
@@ -56,6 +62,7 @@ type Limits struct {
 	MaxOutstandingRequests int      `yaml:"max_outstanding_requests"`
 	NotificationsPerSecond int      `yaml:"notifications_per_second"`
 	GatewayRequestTimeout  Duration `yaml:"gateway_request_timeout"`
+	RestartLimit           int      `yaml:"restart_limit"` // serve's restarts of a failed stdio upstream (spec 009 AC-16)
 }
 
 // Duration accepts Go duration strings such as "30s".
@@ -106,6 +113,14 @@ func Parse(b []byte) (*Config, error) {
 	if c.Version != 1 {
 		return nil, fmt.Errorf("config: version must be 1, got %d", c.Version)
 	}
+	var raw struct {
+		Servers yaml.Node `yaml:"servers"`
+	}
+	if err := yaml.Unmarshal(b, &raw); err == nil && raw.Servers.Kind == yaml.MappingNode {
+		for i := 0; i < len(raw.Servers.Content); i += 2 {
+			c.order = append(c.order, raw.Servers.Content[i].Value)
+		}
+	}
 	c.applyDefaults()
 	if err := c.validate(); err != nil {
 		return nil, err
@@ -137,7 +152,7 @@ func (c *Config) applyDefaults() {
 	for _, p := range []struct {
 		v *int
 		d int
-	}{{&l.MaxMessageBytes, 4 << 20}, {&l.MaxDepth, 64}, {&l.MaxOutstandingRequests, 256}, {&l.NotificationsPerSecond, 20}} {
+	}{{&l.MaxMessageBytes, 4 << 20}, {&l.MaxDepth, 64}, {&l.MaxOutstandingRequests, 256}, {&l.NotificationsPerSecond, 20}, {&l.RestartLimit, 3}} {
 		if *p.v == 0 {
 			*p.v = p.d
 		}
@@ -163,6 +178,12 @@ func (c *Config) validate() error {
 		if s.PinRecheckMinAge.Duration > s.PinRecheckMaxAge.Duration {
 			bad("servers.%s: pin_recheck_min_age must not exceed pin_recheck_max_age", id)
 		}
+		if s.Command != nil && (len(s.Command) == 0 || s.Command[0] == "") {
+			bad("servers.%s.command must be a non-empty argument list", id)
+		}
+		if s.Command != nil && s.URL != "" {
+			bad("servers.%s has both command and url", id)
+		}
 		for tool, roles := range s.ArgRoles {
 			for arg, role := range roles {
 				if !slices.Contains(argRoles, role) {
@@ -185,7 +206,7 @@ func (c *Config) validate() error {
 	if c.MRTR.Mode != "enforce" && c.MRTR.Mode != "audit" {
 		bad("mrtr.mode %q is not enforce or audit", c.MRTR.Mode)
 	}
-	for name, v := range map[string]int{"max_message_bytes": c.Limits.MaxMessageBytes, "max_depth": c.Limits.MaxDepth, "max_outstanding_requests": c.Limits.MaxOutstandingRequests, "notifications_per_second": c.Limits.NotificationsPerSecond} {
+	for name, v := range map[string]int{"max_message_bytes": c.Limits.MaxMessageBytes, "max_depth": c.Limits.MaxDepth, "max_outstanding_requests": c.Limits.MaxOutstandingRequests, "notifications_per_second": c.Limits.NotificationsPerSecond, "restart_limit": c.Limits.RestartLimit} {
 		if v < 0 {
 			bad("limits.%s must not be negative (0 means the default)", name)
 		}
