@@ -141,8 +141,17 @@ func Input(c Call) map[string]any {
 		"arguments": args,
 		"request":   map[string]any{"revision": c.Revision, "is_retry": c.IsRetry, "input_responses": ToAny(c.InputResponses)},
 		"derived": map[string]any{"fs_path": derived["fs_path"], "egress_url": derived["egress_url"], "recipient": derived["recipient"],
-			"args_bytes": len(jsonrpc.Serialize(c.Arguments))},
+			"args_bytes": argsBytes(c.Arguments)},
 		"findings": findings,
 		"mode":     c.Mode,
 	}
+}
+
+// argsBytes is the serialized size of the arguments; omitted arguments (allowed
+// by MCP) are 0.
+func argsBytes(v *jsonrpc.Value) int {
+	if v == nil {
+		return 0
+	}
+	return len(jsonrpc.Serialize(v))
 }

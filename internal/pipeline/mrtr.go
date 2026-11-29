@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"sync"
 
@@ -18,6 +19,7 @@ type MRTR struct {
 
 	mu      sync.Mutex
 	pending map[string][2]string // request id -> method, target
+	order   []string             // insertion order, so the oldest entry is evicted when full
 }
 
 func (*MRTR) Name() string { return "mrtr" }
@@ -51,6 +53,9 @@ func (r *MRTR) Handle(_ context.Context, m *jsonrpc.Message, d Direction, s *Ses
 	if d == ServerToClient {
 		req, ok := r.pending[id]
 		delete(r.pending, id)
+		if ok {
+			r.order = slices.DeleteFunc(r.order, func(x string) bool { return x == id })
+		}
 		r.mu.Unlock()
 		res := m.Root.Get("result")
 		if rt := res.Get("resultType"); ok && s.Revision == "2026-07-28" && rt != nil && rt.Kind == jsonrpc.String && rt.Str == "input_required" {
@@ -74,8 +79,13 @@ func (r *MRTR) Handle(_ context.Context, m *jsonrpc.Message, d Direction, s *Ses
 		return Forward, m, nil, nil, nil // forwarded unchanged (AC-13)
 	}
 	params := m.Root.Get("params")
-	if len(r.pending) < 256 {
-		r.pending[id] = [2]string{m.Method, target(m.Method, params)}
+	if _, ok := r.pending[id]; !ok {
+		r.order = append(r.order, id)
+	}
+	r.pending[id] = [2]string{m.Method, target(m.Method, params)}
+	for len(r.order) > 256 { // a request blocked later, or never answered, can't pin a slot forever
+		delete(r.pending, r.order[0])
+		r.order = r.order[1:]
 	}
 	r.mu.Unlock()
 	responses, state := params.Get("inputResponses"), params.Get("requestState")
@@ -114,13 +124,14 @@ func (r *MRTR) Handle(_ context.Context, m *jsonrpc.Message, d Direction, s *Ses
 	if s.Mode != "enforce" {
 		return Forward, m, f, []string{control}, nil
 	}
-	reply, err := blockReply(m, control)
+	reply, err := blockReply(m, control, s.Revision)
 	return Block, reply, f, []string{control}, err
 }
 
 // blockReply is the DESIGN.md §6.6 block form: a tool result for tools/call,
 // JSON-RPC error -32011 for prompts/get and resources/read.
-func blockReply(m *jsonrpc.Message, control string) (*jsonrpc.Message, error) {
+// Under 2026-07-28 the result carries resultType "complete".
+func blockReply(m *jsonrpc.Message, control, revision string) (*jsonrpc.Message, error) {
 	if m.Method == "tools/call" {
 		text := `Blocked by MCP Bulwark (` + control + `). The call was not sent to the server.`
 		res := &jsonrpc.Value{Kind: jsonrpc.Object, Members: []jsonrpc.Member{
@@ -128,6 +139,9 @@ func blockReply(m *jsonrpc.Message, control string) (*jsonrpc.Message, error) {
 				{Name: "type", Value: &jsonrpc.Value{Kind: jsonrpc.String, Str: "text"}},
 				{Name: "text", Value: &jsonrpc.Value{Kind: jsonrpc.String, Str: text}}}}}}},
 			{Name: "isError", Value: &jsonrpc.Value{Kind: jsonrpc.Bool, Bool: true}}}}
+		if revision == "2026-07-28" {
+			res.Members = append(res.Members, jsonrpc.Member{Name: "resultType", Value: &jsonrpc.Value{Kind: jsonrpc.String, Str: "complete"}})
+		}
 		root := &jsonrpc.Value{Kind: jsonrpc.Object, Members: []jsonrpc.Member{
 			{Name: "jsonrpc", Value: &jsonrpc.Value{Kind: jsonrpc.String, Str: "2.0"}}, {Name: "id", Value: m.ID}, {Name: "result", Value: res}}}
 		return jsonrpc.Parse(jsonrpc.Serialize(root), 64)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -114,5 +115,47 @@ ask contains "retry-review" if { input.request.is_retry; input.tool.name == "exp
 	}
 	if r, _ := callp("enforce", `{"name":"unknown_tool","arguments":{}}`); strings.Join(r.Controls, ",") != "policy:default-deny" {
 		t.Fatalf("an unpinned tool is not allowed by the baseline: %+v", r)
+	}
+}
+
+// Verifies: FR-035 (spec 006 AC-14: unanswered or blocked requests can't push out a real entry)
+func TestMRTRPendingBounded(t *testing.T) {
+	r := newMRTR(true)
+	for i := 0; i < 300; i++ { // calls that are blocked later or never answered
+		m := msg(t, `{"jsonrpc":"2.0","id":"x`+strconv.Itoa(i)+`","method":"tools/call","params":{"name":"other"}}`)
+		Chain{r}.Run(context.Background(), m, ClientToServer, &Session{Mode: "enforce", Revision: "2026-07-28"})
+	}
+	ask(t, r, "tools/call", `{"name":"export"}`, `{"resultType":"input_required","inputRequests":{"k":{}},"requestState":"s"}`)
+	if res := retry(t, r, "enforce", "tools/call", `{"name":"export","inputResponses":{"k":{}},"requestState":"s"}`); res.Verdict != Forward {
+		t.Fatalf("a real retry after 300 unanswered calls: %+v", res)
+	}
+	if len(r.pending) > 256 || len(r.order) > 256 {
+		t.Fatalf("pending %d, order %d", len(r.pending), len(r.order))
+	}
+}
+
+// Verifies: FR-023 (DESIGN.md §6.6: under 2026-07-28 a block result carries resultType complete; arguments may be omitted)
+func TestBlockReplyAndNoArguments(t *testing.T) {
+	m := msg(t, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t"}}`)
+	r26, _ := blockReply(m, "policy:x", "2026-07-28")
+	r25, _ := blockReply(m, "policy:x", "2025-11-25")
+	if !strings.Contains(string(jsonrpc.Serialize(r26.Root)), `"resultType":"complete"`) || strings.Contains(string(jsonrpc.Serialize(r25.Root)), "resultType") {
+		t.Fatalf("%s / %s", jsonrpc.Serialize(r26.Root), jsonrpc.Serialize(r25.Root))
+	}
+	e, err := policy.Load(nil, true, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := registry.Store{Path: filepath.Join(t.TempDir(), "pins.json")}
+	store.Update(func(f *registry.File) error {
+		registry.Approve(f, "t", "x", map[string]any{"name": "t"}, nil, time.Unix(0, 0))
+		return nil
+	})
+	obs := &registry.ObservedStore{Path: filepath.Join(t.TempDir(), "obs.json")}
+	p := &Policy{Engine: e, Store: store, ServerID: "s", Observed: obs}
+	for _, mode := range []string{"warn", "enforce"} {
+		if res := (Chain{p}).Run(context.Background(), m, ClientToServer, &Session{Mode: mode, Revision: "2026-07-28"}); res.Verdict != Forward || res.Err != nil {
+			t.Fatalf("%s: a call without arguments: %+v", mode, res)
+		}
 	}
 }

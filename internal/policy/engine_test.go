@@ -113,3 +113,34 @@ func TestDecide(t *testing.T) {
 		t.Errorf("AC-12: a null element must deny through the helper form: %+v", d)
 	}
 }
+
+// Verifies: FR-023 (spec 006 AC-4: a missing policy directory, or one named with a glob character, fails to load)
+func TestMissingPolicyDir(t *testing.T) {
+	if _, err := Load([]string{filepath.Join(t.TempDir(), "nope")}, true, 0); err == nil {
+		t.Fatal("a missing directory loaded")
+	}
+	d := filepath.Join(t.TempDir(), "p[1]")
+	os.MkdirAll(d, 0o700)
+	os.WriteFile(filepath.Join(d, "p.rego"), []byte("package bulwark.authz\ndeny contains \"x\" if true\n"), 0o600)
+	e, err := Load([]string{d}, true, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dec := e.Decide(context.Background(), input("approved")); dec.Outcome != "deny" {
+		t.Fatalf("a directory named with [ ] must load its policies: %+v", dec)
+	}
+}
+
+// Verifies: FR-024 (spec 006 AC-9: findings reach the policy input)
+func TestFindingsInput(t *testing.T) {
+	d := dir(t, map[string]string{"p.rego": "package bulwark.authz\ndeny contains \"high-finding\" if { some f in input.findings; f.severity == \"high\" }\n"})
+	e, err := Load([]string{d}, true, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := input("approved")
+	in["findings"] = []any{map[string]any{"analyzer": "text.imperative", "rule": "r", "severity": "high", "location": "/description"}}
+	if dec := e.Decide(context.Background(), in); dec.Outcome != "deny" {
+		t.Fatalf("%+v", dec)
+	}
+}

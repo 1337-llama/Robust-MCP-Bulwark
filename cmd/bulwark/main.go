@@ -203,7 +203,7 @@ func wrap(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			Event: func(d map[string]any) { aw.Write(audit.Record{Event: "mrtr_input_required", ServerID: id, Detail: d}) }},
 		pins,
 		pipeline.Inspect{Analyzers: set},
-		&pipeline.Policy{Engine: engine, Store: pins.Store, ServerID: id, CommandDigest: digest, Roles: cfg.Servers[id].ArgRoles},
+		&pipeline.Policy{Engine: engine, Store: pins.Store, ServerID: id, CommandDigest: digest, Roles: cfg.Servers[id].ArgRoles, Observed: pins.Observed},
 	}
 	code, err := proxy.Run(ctx, proxy.Options{
 		Mode: effective, ServerID: id, MaxMessage: cfg.Limits.MaxMessageBytes, MaxDepth: cfg.Limits.MaxDepth,

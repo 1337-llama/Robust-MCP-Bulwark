@@ -16,6 +16,7 @@ type Policy struct {
 	Store                   registry.Store
 	ServerID, CommandDigest string
 	Roles                   map[string]map[string]string // tool -> argument -> role (configuration)
+	Observed                *registry.ObservedStore      // the tools' current findings, as policy input
 }
 
 func (*Policy) Name() string { return "policy" }
@@ -36,6 +37,13 @@ func (p *Policy) Handle(ctx context.Context, m *jsonrpc.Message, _ Direction, s 
 			c.Annotations, c.Required = pinned(pin.Snapshot)
 		}
 	}
+	if p.Observed != nil {
+		if o, err := p.Observed.Load(); err == nil && o.Tools[name] != nil {
+			for _, f := range o.Tools[name].Findings {
+				c.Findings = append(c.Findings, map[string]any{"analyzer": f.Analyzer, "rule": f.Rule, "severity": f.Severity, "location": f.Location})
+			}
+		}
+	}
 	dec := p.Engine.Decide(ctx, policy.Input(c))
 	if s.Detail == nil {
 		s.Detail = map[string]any{}
@@ -50,7 +58,7 @@ func (p *Policy) Handle(ctx context.Context, m *jsonrpc.Message, _ Direction, s 
 	if s.Mode != "enforce" { // warn, learn: forwarded, with the decision and controls recorded (AC-8)
 		return Forward, m, nil, dec.Controls, nil
 	}
-	reply, err := blockReply(m, dec.Controls[0])
+	reply, err := blockReply(m, dec.Controls[0], s.Revision)
 	return Block, reply, nil, dec.Controls, err
 }
 

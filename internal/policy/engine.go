@@ -64,12 +64,13 @@ func Modules(dirs []string, baselineAllow, tests bool) (map[string]string, error
 		mods["bulwark/baseline.rego"] = baseline
 	}
 	for _, d := range dirs {
-		files, err := filepath.Glob(filepath.Join(d, "*.rego"))
+		entries, err := os.ReadDir(d) // not Glob: a missing directory, or one named with *, must not load silently (AC-4)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("policy directory %s: %w", d, err)
 		}
-		for _, f := range files {
-			if strings.HasSuffix(f, "_test.rego") && !tests {
+		for _, e := range entries {
+			f := filepath.Join(d, e.Name())
+			if e.IsDir() || !strings.HasSuffix(f, ".rego") || (strings.HasSuffix(f, "_test.rego") && !tests) {
 				continue
 			}
 			b, err := os.ReadFile(f)
