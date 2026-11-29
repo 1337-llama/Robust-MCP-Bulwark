@@ -48,51 +48,84 @@ func discoverer(result string) func(string, *jsonrpc.Value) string {
 	}
 }
 
-// session runs serve with ups, sends each client line, waits for want
-// responses, and returns them.
-func session(t *testing.T, o Options, lines []string, want int) ([]map[string]any, *recorder) {
+// client is an interactive serve session for tests.
+type client struct {
+	t    *testing.T
+	in   *io.PipeWriter
+	got  chan map[string]any
+	done chan struct{}
+	rec  *recorder
+}
+
+func open(t *testing.T, o Options) *client {
 	t.Helper()
-	rec := &recorder{}
-	o.Audit = rec
+	c := &client{t: t, got: make(chan map[string]any, 256), done: make(chan struct{}), rec: &recorder{}}
+	o.Audit = c.rec
 	if o.Timeout == 0 {
 		o.Timeout = 2 * time.Second
 	}
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
-	done := make(chan struct{})
-	go func() { Run(context.Background(), o, inR, outW); outW.Close(); close(done) }()
-	got := make(chan map[string]any, 64)
+	c.in = inW
+	go func() { Run(context.Background(), o, inR, outW); outW.Close(); close(c.done) }()
 	go func() {
 		br := bufio.NewReader(outR)
 		for {
 			l, err := br.ReadBytes('\n')
 			if err != nil {
-				close(got)
+				close(c.got)
 				return
 			}
 			var m map[string]any
 			if json.Unmarshal(l, &m) != nil {
 				t.Errorf("client got invalid JSON %q", l)
 			}
-			got <- m
+			c.got <- m
 		}
 	}()
+	return c
+}
+
+func (c *client) send(lines ...string) {
 	for _, l := range lines {
-		inW.Write([]byte(l + "\n"))
+		c.in.Write([]byte(l + "\n"))
 	}
+}
+
+func (c *client) next() map[string]any {
+	c.t.Helper()
+	select {
+	case m := <-c.got:
+		return m
+	case <-time.After(5 * time.Second):
+		c.t.Fatal("no message from serve")
+	}
+	return nil
+}
+
+// call sends one request and returns its response.
+func (c *client) call(line string) map[string]any {
+	c.t.Helper()
+	c.send(line)
+	return c.next()
+}
+
+func (c *client) close() {
+	c.in.Close()
+	<-c.done
+}
+
+// session sends lines, waits for want messages, and closes the session.
+func session(t *testing.T, o Options, lines []string, want int) ([]map[string]any, *recorder) {
+	t.Helper()
+	c := open(t, o)
+	c.send(lines...)
 	var res []map[string]any
-	timeout := time.After(5 * time.Second)
 	for len(res) < want {
-		select {
-		case m := <-got:
-			res = append(res, m)
-		case <-timeout:
-			t.Fatalf("got %d of %d responses: %v", len(res), want, res)
-		}
+		res = append(res, c.next())
 	}
-	inW.Close()
-	<-done
-	return res, rec
+	c.close()
+	return res, c.rec
 }
 
 // Verifies: FR-041 (spec 009 AC-4: 2026-07-28 only, -32022 with data.supported and data.requested)

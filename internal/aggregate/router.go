@@ -53,8 +53,32 @@ type conn struct {
 
 	mu      sync.Mutex
 	alive   bool
-	next    int64
-	pending map[string]chan *jsonrpc.Message // Bulwark's own requests, by upstream id
+	next    int64            // one counter for own and forwarded requests, so their ids never collide
+	pending map[string]*pend // by upstream id
+}
+
+// pend is one request in flight to a server: Bulwark's own (ch) or a
+// client's (client is the client's id, restored on the response).
+type pend struct {
+	ch     chan *jsonrpc.Message
+	client *jsonrpc.Value
+}
+
+func (c *conn) add(p *pend) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.next++
+	id := strconv.FormatInt(c.next, 10)
+	c.pending[id] = p
+	return id
+}
+
+func (c *conn) take(id string) *pend {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p := c.pending[id]
+	delete(c.pending, id)
+	return p
 }
 
 // write sends one line to the server's pipeline.
@@ -73,13 +97,9 @@ func (c *conn) isAlive() bool {
 
 // call sends Bulwark's own request and waits for its response.
 func (c *conn) call(ctx context.Context, timeout time.Duration, method, params string) (*jsonrpc.Message, error) {
-	c.mu.Lock()
-	c.next++
-	id := strconv.FormatInt(c.next, 10)
 	ch := make(chan *jsonrpc.Message, 1)
-	c.pending[id] = ch
-	c.mu.Unlock()
-	defer func() { c.mu.Lock(); delete(c.pending, id); c.mu.Unlock() }()
+	id := c.add(&pend{ch: ch})
+	defer c.take(id)
 	if err := c.write([]byte(`{"jsonrpc":"2.0","id":` + id + `,"method":"` + method + `","params":` + params + `}`)); err != nil {
 		return nil, err
 	}
@@ -104,6 +124,10 @@ type router struct {
 	out      io.Writer
 	outMu    sync.Mutex
 	upstream []*conn
+
+	snapMu    sync.Mutex
+	snaps     map[string]*snapshot
+	snapOrder []string // oldest first, at most maxSnapshots (AC-6)
 }
 
 // Run serves the client on stdin and stdout until stdin closes. It returns 0,
@@ -118,7 +142,7 @@ func Run(ctx context.Context, o Options, stdin io.Reader, stdout io.Writer) (int
 	if o.Timeout == 0 {
 		o.Timeout = 10 * time.Second
 	}
-	r := &router{o: o, out: stdout}
+	r := &router{o: o, out: stdout, snaps: map[string]*snapshot{}}
 	ids := make([]string, 0, len(o.Upstreams))
 	for _, u := range o.Upstreams {
 		ids = append(ids, u.ID)
@@ -157,7 +181,7 @@ func Run(ctx context.Context, o Options, stdin io.Reader, stdout io.Writer) (int
 func (r *router) start(ctx context.Context, u Upstream) *conn {
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
-	c := &conn{id: u.ID, in: inW, done: make(chan struct{}), pending: map[string]chan *jsonrpc.Message{}}
+	c := &conn{id: u.ID, in: inW, done: make(chan struct{}), pending: map[string]*pend{}}
 	go func() {
 		_, c.err = u.Run(ctx, inR, outW)
 		inR.Close()
@@ -184,11 +208,16 @@ func (r *router) upstreamLoop(c *conn, out io.Reader) {
 			continue
 		}
 		if m.Kind == jsonrpc.Response {
-			c.mu.Lock()
-			ch := c.pending[key(m.ID)]
-			c.mu.Unlock()
-			if ch != nil {
-				ch <- m
+			p := c.take(key(m.ID))
+			switch {
+			case p == nil: // late (timed out) or unknown: the client never asked for it
+			case p.ch != nil:
+				select {
+				case p.ch <- m:
+				default:
+				}
+			default:
+				r.toClient(jsonrpc.Serialize(with(m.Root, map[string]*jsonrpc.Value{"id": p.client})))
 			}
 		}
 	}
@@ -232,10 +261,22 @@ func (r *router) fromClient(line []byte) {
 		if !r.revisionOK(m) {
 			return
 		}
-		switch m.Method {
-		case "server/discover":
-			go r.discover(m)
-		default:
+		switch routes[m.Method] {
+		case self:
+			if m.Method == "server/discover" {
+				go r.discover(m)
+				return
+			}
+			r.refuse(m, jsonrpc.CodeMethodNotFound, "Method not found") // subscriptions/listen: spec 009 T9
+		case merge:
+			if m.Method == "tools/list" || m.Method == "prompts/list" {
+				go r.list(m)
+				return
+			}
+			r.refuse(m, jsonrpc.CodeMethodNotFound, "Method not found") // resource listings: spec 009 T7
+		case prefix:
+			r.routePrefix(m)
+		default: // refuse, and byURI and byRef until spec 009 T7
 			r.refuse(m, jsonrpc.CodeMethodNotFound, "Method not found")
 		}
 	default: // AC-13: a client notification or response is never routed
