@@ -1,5 +1,7 @@
 # MCP Bulwark
 
+[![ci](https://github.com/1337-llama/Robust-MCP-Bulwark/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/1337-llama/Robust-MCP-Bulwark/actions/workflows/ci.yml) [![attack suite](https://github.com/1337-llama/Robust-MCP-Bulwark/actions/workflows/suite.yml/badge.svg?branch=main)](https://github.com/1337-llama/Robust-MCP-Bulwark/actions/workflows/suite.yml) [![release](https://img.shields.io/github/v/release/1337-llama/Robust-MCP-Bulwark?include_prereleases)](https://github.com/1337-llama/Robust-MCP-Bulwark/releases)
+
 > A security gateway for AI agents. MCP Bulwark sits between an agent and its MCP tools. It pins and inspects tool definitions, enforces least-privilege policy on every tool call, redacts secrets, and keeps a tamper-evident audit trail. Every protection is proven by an attack test that runs in CI.
 
 **Status: v0.1.0-rc.1 released (pre-release).** All eight v0.1 specs are done: the attack suite, the audited proxy, pinning, analyzers, the `tools` CLI, policy, secret redaction, and the signed, reproducible release pipeline. This project follows a spec-driven process ([docs/WORKFLOW.md](docs/WORKFLOW.md)): idea → design → specs → build. The [design document](DESIGN.md), [decision records](docs/adr/), [design review](docs/reviews/design-review-1.md), and [specs](specs/README.md) are part of the project. Every spec was checked by an independent reviewer session before merge.
@@ -156,9 +158,9 @@ The diff shows exactly what changed since the last approval, with analyzer findi
 
 | Milestone | Deliverable |
 |---|---|
-| **M1** | Attack suite + transparent stdio proxy + audit log |
-| M2 | Tool pinning, static analyzers, CLI, detection-rate tests |
-| M3 | Policy engine, argument constraints, secret redaction, one-command demo, signed release. **v0.1** |
+| M1 ✅ | Attack suite + transparent stdio proxy + audit log |
+| M2 ✅ | Tool pinning, static analyzers, CLI, detection-rate tests |
+| M3 ✅ | Policy engine, argument constraints, secret redaction, one-command demo, signed release. **v0.1** |
 | M4 | Remote (HTTP) servers, multi-server support, taint tracking, human approval. **v0.2** |
 | M5 | ML injection classifier, OpenTelemetry/OCSF export, optional live-model mode. **v0.3** |
 
@@ -173,12 +175,14 @@ Why this approach? See [ADR-0001](docs/adr/0001-lab-first-roadmap.md) and [ADR-0
 | [specs/](specs/README.md) | Eight build specs with testable acceptance criteria, plans, and test-first tasks |
 | [docs/adr/](docs/adr/) | Architecture Decision Records |
 | [docs/WORKFLOW.md](docs/WORKFLOW.md) | How this project goes from idea to code |
+| [Threat model](DESIGN.md#7-security-and-threat-model-) | Assets, trust boundaries, threats mitigated, threats to Bulwark (STRIDE), accepted risks |
 | [SECURITY.md](SECURITY.md) | How to report vulnerabilities |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | How to contribute |
+| [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | Contributor Covenant 2.1 |
 
 ## Safety
 
-The attack lab (`lab/`) contains **intentionally malicious MCP servers for testing only**. They use fake canary secrets, record "exfiltrated" data only to a local log file, and make no network calls at all. Once the suite is built, Linux CI will fail if any process opens an internet socket. Don't connect them to agents that have access to real data.
+The attack lab (`lab/`) contains **intentionally malicious MCP servers for testing only**. They use fake canary secrets, record "exfiltrated" data only to a local log file, and make no network calls at all. Linux CI runs the suite in an empty network namespace under `strace`, and fails if any process opens an internet socket. Don't connect them to agents that have access to real data.
 
 ## License
 
