@@ -147,7 +147,11 @@ func TestFindingsInput(t *testing.T) {
 
 // Verifies: FR-023 (spec 006 AC-4: a configured policy directory with no policies fails to load)
 func TestEmptyPolicyDir(t *testing.T) {
-	if _, err := Load([]string{dir(t, map[string]string{"only_test.rego": "package bulwark.authz_test\n"})}, true, 0); err == nil {
+	_, err := Load([]string{dir(t, map[string]string{"only_test.rego": "package bulwark.authz_test\n"})}, true, 0)
+	if err == nil {
 		t.Fatal("a directory with no policies loaded")
+	}
+	if !strings.Contains(err.Error(), "_test.rego files are tests, not policies") {
+		t.Errorf("the error doesn't say why the test file didn't count: %v", err)
 	}
 }
