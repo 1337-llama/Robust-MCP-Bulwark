@@ -37,12 +37,16 @@ var routes = map[string]route{
 
 const (
 	codeInvalidParams = -32602
-	maxSnapshots      = 16
+	maxSnapshots      = 16 // AC-6
 	pageSize          = 100
 	maxNameLen        = 128      // the 2026-07-28 tools page: names SHOULD be 1 to 128 characters
 	maxUpstreamPages  = 100      // spec 003 AC-15c, per server
 	maxUpstreamBytes  = 16 << 20 // spec 003 AC-15c, per server
 )
+
+// maxSnapshotBytes caps the memory of all stored snapshots together: one
+// server's 16 MiB listing kept 16 times would otherwise hold 256 MiB.
+var maxSnapshotBytes = 64 << 20
 
 // with returns a copy of an object with some members replaced (in place) or
 // added (at the end).
@@ -114,6 +118,7 @@ func (r *router) routePrefix(m *jsonrpc.Message) {
 
 type snapshot struct {
 	key   string // "tools" or "prompts"
+	size  int    // bytes of items
 	items [][]byte
 	ttl   int64
 	scope string
@@ -185,7 +190,7 @@ func (r *router) snapshot(method, key string) *snapshot {
 	for i, items := range lists {
 		for _, it := range items {
 			n := it.Get("name")
-			if n == nil || n.Kind != jsonrpc.String {
+			if n == nil || n.Kind != jsonrpc.String || n.Str == "" {
 				continue
 			}
 			full := cs[i].id + "__" + n.Str
@@ -193,7 +198,8 @@ func (r *router) snapshot(method, key string) *snapshot {
 				r.audit(audit.Record{Event: "route_refused", Method: method, Reason: "aggregate:name_too_long", Detail: map[string]any{"server_id": cs[i].id, "name": n.Str}})
 				continue
 			}
-			s.items = append(s.items, jsonrpc.Serialize(with(it, map[string]*jsonrpc.Value{"name": str(full)})))
+			b := jsonrpc.Serialize(with(it, map[string]*jsonrpc.Value{"name": str(full)}))
+			s.items, s.size = append(s.items, b), s.size+len(b)
 		}
 	}
 	s.ttl, s.scope = cacheFields(results)
@@ -203,7 +209,9 @@ func (r *router) snapshot(method, key string) *snapshot {
 	r.snapMu.Lock()
 	r.snaps[id] = s
 	r.snapOrder = append(r.snapOrder, id)
-	if len(r.snapOrder) > maxSnapshots {
+	r.snapBytes += s.size
+	for len(r.snapOrder) > maxSnapshots || (r.snapBytes > maxSnapshotBytes && len(r.snapOrder) > 1) { // oldest first
+		r.snapBytes -= r.snaps[r.snapOrder[0]].size
 		delete(r.snaps, r.snapOrder[0])
 		r.snapOrder = r.snapOrder[1:]
 	}

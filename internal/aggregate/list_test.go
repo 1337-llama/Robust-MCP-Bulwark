@@ -88,7 +88,7 @@ func listed(t *testing.T, m map[string]any, key string) ([]string, string) {
 func TestMergedListing(t *testing.T) {
 	long := strings.Repeat("x", 128-len("b__")+1)
 	a := &lister{tools: names(150, "t"), per: 60}
-	b := &lister{tools: []string{"a__read", long, "ok"}, per: 60}
+	b := &lister{tools: []string{"a__read", long, "", "ok"}, per: 60}
 	c := open(t, Options{Upstreams: []Upstream{fakeServer("a", a.handle), fakeServer("b", b.handle)}})
 	page1, next := listed(t, c.call(req("1", "tools/list", "")), "tools")
 	if len(page1) != 100 || page1[0] != "a__t000" || next == "" {
@@ -135,5 +135,22 @@ func TestCursors(t *testing.T) {
 	}
 	if got, _ := listed(t, c.call(req("102", "tools/list", `"cursor":"`+cursors[16]+`"`)), "tools"); len(got) != 50 {
 		t.Errorf("latest cursor gave %d items", len(got))
+	}
+}
+
+// Verifies: FR-041 (spec 009 AC-6: stored snapshots are also capped in bytes, oldest evicted first)
+func TestSnapshotBytes(t *testing.T) {
+	defer func(v int) { maxSnapshotBytes = v }(maxSnapshotBytes)
+	maxSnapshotBytes = 150 * 80 // about one snapshot of 150 items
+	a := &lister{tools: names(150, "t"), per: 200}
+	c := open(t, Options{Upstreams: []Upstream{fakeServer("a", a.handle)}})
+	defer c.close()
+	_, first := listed(t, c.call(req("1", "tools/list", "")), "tools")
+	_, second := listed(t, c.call(req("2", "tools/list", "")), "tools")
+	if e, _ := c.call(req("3", "tools/list", `"cursor":"`+first+`"`))["error"].(map[string]any); e == nil || e["code"] != float64(-32602) {
+		t.Errorf("the older snapshot must be evicted over the byte cap")
+	}
+	if got, _ := listed(t, c.call(req("4", "tools/list", `"cursor":"`+second+`"`)), "tools"); len(got) != 50 {
+		t.Errorf("the newest snapshot is always kept: %d items", len(got))
 	}
 }

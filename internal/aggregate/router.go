@@ -128,6 +128,7 @@ type router struct {
 	snapMu    sync.Mutex
 	snaps     map[string]*snapshot
 	snapOrder []string // oldest first, at most maxSnapshots (AC-6)
+	snapBytes int      // at most maxSnapshotBytes, except for the newest
 }
 
 // Run serves the client on stdin and stdout until stdin closes. It returns 0,
