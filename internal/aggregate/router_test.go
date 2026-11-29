@@ -51,7 +51,7 @@ func run(t *testing.T, ups []Upstream, client string) (out string, code int, rec
 	var b strings.Builder
 	done := make(chan struct{})
 	go func() {
-		code, err = Run(context.Background(), Options{Upstreams: ups, Audit: rec, ConfigDigest: "sha256:x", Version: "test"}, strings.NewReader(client), &b)
+		code, err = Run(context.Background(), Options{Upstreams: ups, Audit: rec, ConfigDigest: "sha256:x", Version: "test", Timeout: 100 * time.Millisecond}, strings.NewReader(client), &b)
 		close(done)
 	}()
 	select {
@@ -66,7 +66,7 @@ func run(t *testing.T, ups []Upstream, client string) (out string, code int, rec
 func TestSkeleton(t *testing.T) {
 	started := make(chan string, 2)
 	out, code, rec, err := run(t, []Upstream{echoUpstream(started, "a", nil), echoUpstream(started, "b", nil)},
-		`{"jsonrpc":"2.0","id":1,"method":"no/such","params":{}}`+"\n"+`{"jsonrpc":"2.0","method":"notifications/initialized"}`+"\n")
+		`{"jsonrpc":"2.0","id":1,"method":"no/such","params":{`+meta+`}}`+"\n"+`{"jsonrpc":"2.0","method":"notifications/initialized"}`+"\n")
 	if code != 0 || err != nil {
 		t.Fatalf("exit %d %v", code, err)
 	}

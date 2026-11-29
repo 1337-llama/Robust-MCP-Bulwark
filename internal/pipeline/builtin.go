@@ -31,7 +31,7 @@ func (r Revision) Handle(_ context.Context, m *jsonrpc.Message, _ Direction, s *
 		unknown = unknown || n == "revision.unknown"
 	}
 	if unknown && s.Mode == "enforce" && m.Kind == jsonrpc.Request {
-		reply, err := jsonrpc.Parse(jsonrpc.UnsupportedVersion(m.ID, mcprev.Supported), 8)
+		reply, err := jsonrpc.Parse(jsonrpc.UnsupportedVersion(m.ID, mcprev.Supported, jsonrpc.RequestedVersion(m)), 8)
 		return Block, reply, findings, nil, err
 	}
 	return Forward, m, findings, nil, nil
