@@ -3,6 +3,7 @@
 package registry
 
 import (
+	"errors"
 	"os"
 	"syscall"
 )
@@ -26,12 +27,16 @@ func devIno(fi os.FileInfo) (uint64, uint64) {
 	return 0, 0
 }
 
-// syncDir makes a rename in dir durable.
+// syncDir makes a rename in dir durable. A filesystem that doesn't support
+// syncing a directory (EINVAL, ENOTSUP) is not an error: the rename happened.
 func syncDir(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
 		return err
 	}
 	defer d.Close()
-	return d.Sync()
+	if err := d.Sync(); err != nil && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, syscall.ENOTSUP) {
+		return err
+	}
+	return nil
 }

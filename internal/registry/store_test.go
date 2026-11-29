@@ -78,4 +78,10 @@ func TestStaleTempCleared(t *testing.T) {
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
 		t.Fatal("the stale temp file is still there")
 	}
+	other := filepath.Join(filepath.Dir(s.Path), ".s.json-b.json-12345") // the in-flight temp file of server "s.json-b"
+	os.WriteFile(other, []byte("x"), 0o600)
+	s.Update(func(*File) error { return nil })
+	if _, err := os.Stat(other); err != nil {
+		t.Fatal("another store's temp file was removed")
+	}
 }

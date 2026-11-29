@@ -105,7 +105,11 @@ func writeAtomic(path string, b []byte) error {
 	dir, prefix := filepath.Dir(path), "."+filepath.Base(path)+"-"
 	if stale, _ := filepath.Glob(filepath.Join(dir, globEscape(prefix)+"*")); len(stale) > 0 {
 		for _, f := range stale {
-			os.Remove(f)
+			// Only CreateTemp's own names (prefix + digits): ".a.json-" must never
+			// match ".a.json-b.json-123", another store's in-flight temp file.
+			if rest := strings.TrimPrefix(filepath.Base(f), prefix); rest != "" && strings.Trim(rest, "0123456789") == "" {
+				os.Remove(f)
+			}
 		}
 	}
 	tmp, err := os.CreateTemp(dir, prefix+"*")
