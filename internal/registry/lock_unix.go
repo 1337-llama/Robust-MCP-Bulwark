@@ -25,3 +25,13 @@ func devIno(fi os.FileInfo) (uint64, uint64) {
 	}
 	return 0, 0
 }
+
+// syncDir makes a rename in dir durable.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -97,9 +98,17 @@ func (s Store) UpdateThen(fn func(*File) error, before func() error) error {
 	return writeAtomic(s.Path, append(b, '\n'))
 }
 
-// writeAtomic writes b to path through a synced temp file and a rename, mode 0600.
+// writeAtomic writes b to path through a synced temp file and a rename, mode
+// 0600, then syncs the directory so the rename survives a crash. The caller
+// holds the lock, so any temp file still there was left by a crashed writer.
 func writeAtomic(path string, b []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
+	dir, prefix := filepath.Dir(path), "."+filepath.Base(path)+"-"
+	if stale, _ := filepath.Glob(filepath.Join(dir, globEscape(prefix)+"*")); len(stale) > 0 {
+		for _, f := range stale {
+			os.Remove(f)
+		}
+	}
+	tmp, err := os.CreateTemp(dir, prefix+"*")
 	if err != nil {
 		return err
 	}
@@ -118,7 +127,14 @@ func writeAtomic(path string, b []byte) error {
 	if err := os.Chmod(tmp.Name(), 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	return syncDir(dir)
+}
+
+func globEscape(s string) string {
+	return strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`).Replace(s)
 }
 
 // Approve records the current definition as approved (learn mode and the CLI

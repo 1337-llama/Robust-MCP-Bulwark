@@ -89,3 +89,13 @@ func TestSecretsResults(t *testing.T) {
 		t.Fatalf("results: audit: %+v", a)
 	}
 }
+
+// Verifies: FR-025 (spec 007 AC-3: only a resource's blob is skipped in results, not a blob member at any depth)
+func TestSecretsBlobOnlyOnResources(t *testing.T) {
+	x := &Secrets{Results: "redact"}
+	res := `{"jsonrpc":"2.0","id":1,"result":{"contents":[{"uri":"file:///a","blob":"` + key + `"}],"structuredContent":{"blob":"` + key + `"}}}`
+	out := string(jsonrpc.Serialize(sec(t, x, "enforce", "resources/read", res, ServerToClient).Msg.Root))
+	if !strings.Contains(out, `"uri":"file:///a","blob":"`+key+`"`) || !strings.Contains(out, `"structuredContent":{"blob":"[REDACTED:aws-access-key]"}`) {
+		t.Fatalf("%s", out)
+	}
+}
