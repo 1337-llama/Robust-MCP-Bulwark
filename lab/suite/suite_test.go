@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/1337-llama/robust-mcp-bulwark/internal/registry"
 	"github.com/1337-llama/robust-mcp-bulwark/lab/manifest"
 	"github.com/1337-llama/robust-mcp-bulwark/lab/replay"
 )
@@ -110,22 +111,28 @@ func runCell(t *testing.T, m *manifest.Manifest, run manifest.Run, cond, rev str
 	auditDir := ""
 	if cond != "none" { // AC-27: seed the pins, then run with only this control enabled
 		state := t.TempDir()
-		cfg := filepath.Join(state, "config.yaml")
-		if err := os.WriteFile(cfg, []byte(Config(run.Control)), 0o600); err != nil {
+		cfg, obsCfg := filepath.Join(state, "config.yaml"), filepath.Join(state, "observe.yaml")
+		if err := os.WriteFile(cfg, []byte(Config(run.Control, run.Setup.ArgRoles)), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		wrap := func(mode string) []string {
-			return []string{bulwarkBin, "wrap", "--server-id", "lab", "--mode", mode, "--config", cfg, "--state-dir", state, "--"}
+		if err := os.WriteFile(obsCfg, []byte(Config("pin:observe", nil)), 0o600); err != nil { // analyzers off (spec 005 AC-18)
+			t.Fatal(err)
 		}
-		if _, _, err := play(t, m, ObservationSteps(), rev, wrap("learn"), dir); err != nil {
+		wrap := func(mode, config string) []string {
+			return []string{bulwarkBin, "wrap", "--server-id", "lab", "--mode", mode, "--config", config, "--state-dir", state, "--"}
+		}
+		if _, _, err := play(t, m, ObservationSteps(), rev, wrap("warn", obsCfg), dir); err != nil {
 			return "fail", "observation pass: " + err.Error()
 		}
-		if err := Seed(filepath.Join(state, "pins", "lab.json"), run.Setup); err != nil {
+		if err := Approve(bulwarkBin, state, "lab", run.Setup); err != nil { // the operator's approval path
 			return "fail", err.Error()
+		}
+		if bad := acceptedFindings(filepath.Join(state, "pins", "lab.json")); bad != "" { // spec 005 AC-18
+			return "fail", "a seeded pin accepted findings: " + bad
 		}
 		auditDir = filepath.Join(state, "audit", "lab")
 		os.RemoveAll(auditDir) // only the cell's own records count
-		wrapper = wrap(cond)
+		wrapper = wrap(cond, cfg)
 	}
 	transcript, obs, err := play(t, m, m.Steps(run), rev, wrapper, dir)
 	if err == replay.ErrTimeout || (err != nil && strings.Contains(err.Error(), "timeout")) {
@@ -189,4 +196,21 @@ func play(t *testing.T, m *manifest.Manifest, steps []manifest.Step, rev string,
 	obs, _ := os.ReadFile(obsPath)
 	// The run directory differs per run; normalize it so runs can be compared.
 	return strings.ReplaceAll(transcript.String(), dir, "{{lab_dir}}"), string(obs), runErr
+}
+
+// acceptedFindings names any seeded pin with a non-empty findings_at_approval.
+func acceptedFindings(path string) string {
+	f, err := registry.Store{Path: path}.Load()
+	if err != nil {
+		return err.Error()
+	}
+	for n, p := range f.Tools {
+		if len(p.FindingsAtApproval) > 0 {
+			return n
+		}
+	}
+	if f.Metadata != nil && len(f.Metadata.FindingsAtApproval) > 0 {
+		return "metadata"
+	}
+	return ""
 }

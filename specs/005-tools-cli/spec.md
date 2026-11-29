@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Ready (on merge of this PR) |
+| Status | Done |
 | Traces to | FR-027 (`tools` commands), FR-029 (terminal-safe output); threats T-08, T-11; spec 003 AC-4, AC-7, AC-8, AC-14, AC-14a |
 | Milestone | M2 |
 | Depends on | Spec 002 (CLI, `termsafe`, audit), spec 003 (pin store, findings hook), spec 004 (findings) |

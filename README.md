@@ -85,7 +85,21 @@ bulwark audit tail --server-id fs
 bulwark audit verify --server-id fs
 ```
 
-So far `bulwark wrap` is a strict, transparent, fully audited proxy. The defenses (pinning, analyzers, policy, secret redaction) arrive with specs 003–007; see the roadmap below.
+Review and approve what a server offers. `warn` records everything; `enforce` hides every tool and the server metadata until you approve them by fingerprint:
+
+```bash
+bulwark tools list --server-id fs
+```
+
+```bash
+bulwark tools diff --server-id fs read_file
+```
+
+```bash
+bulwark tools approve --server-id fs read_file --fingerprint sha256:<from the diff>
+```
+
+The diff shows exactly what changed since the last approval, with analyzer findings, and ends with the approve command for what it showed. An approval covers only that fingerprint: if the server changes the tool again, the approval is refused. A running gateway picks it up within about a second. Every server-supplied string is printed with control and hidden characters escaped.
 
 ## Limitations
 - The analyzers are patterns. A rephrased attack can slip past them; pinning and policy don't depend on detection. Unicode variation selectors (U+FE00–U+FE0F, U+E0100–U+E01EF) are not flagged.

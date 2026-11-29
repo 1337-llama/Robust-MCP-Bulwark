@@ -4,7 +4,7 @@
 | Field | Value |
 |---|---|
 | Status | **Approved on merge of design 03.** Design review 1 passed: [docs/reviews/design-review-1.md](docs/reviews/design-review-1.md). §8 is a v0.3 placeholder by design |
-| Version | 0.11.14 |
+| Version | 0.11.15 |
 | Last updated | 2026-11-29 |
 | Idea brief | [IDEA.md](IDEA.md) |
 | Reviewers | Staff security engineer, SRE, ML engineer (roles) |
@@ -33,6 +33,7 @@
 | 0.11.9 | 2026-11-27 | Spec 006: derived values are lists of objects with `null` for unparseable or absent values; no IDNA; policies type-checked against the input schema; a policy load error stops `wrap` in every mode; `-32011` for blocked MRTR retries on prompts and resources (§5.6, §6.6; decisions 40–42) |
 | 0.11.10 | 2026-11-27 | Spec 007: secret rules copied from gitleaks at a pinned commit (§5.5); canary format fixed to the real AWS key alphabet (§6.7) |
 | 0.11.11 | 2026-11-27 | Corpora are downloaded and hash-checked in CI, never committed (§5.4; decision 43, maintainer) |
+| 0.11.15 | 2026-11-29 | Spec 005 built: `tools diff --command`; exit code 3 for `tools list` and refused approvals (§6.1); with no approved `command_digest`, the command row is `pending` and tools are judged on their own fingerprints, matching the gateway |
 | 0.11.14 | 2026-11-29 | Spec 004 built: MCPTox pinned at `630121b`; held-out detection 84.8 %, high false positives 0 %; AdFin's repository is now unavailable (still excluded) |
 | 0.11.13 | 2026-11-28 | Spec 003 built: a listing starts at a cursor-less `tools/list` request; a call with no view yet triggers a re-check; interceptors run on a per-message copy of the session (decisions 45–47) |
 | 0.11.12 | 2026-11-28 | Spec 002 built: config validated by the typed strict loader (the published JSON Schema is for editors, kept in sync by a test); the NFR-004 gate is an in-process test instead of a separate `benchgate` tool (decision 44) |
@@ -670,7 +671,7 @@ MRTR applies to all three methods that may return `input_required` under 2026-07
 ```
 bulwark wrap    [--server-id ID] [--mode learn|warn|enforce] [--config FILE] [--state-dir DIR] -- <command> [args...]
 bulwark tools   list    --server-id ID [--json]                            # exit 3 if anything needs review
-bulwark tools   diff    --server-id ID [TOOL | --metadata]
+bulwark tools   diff    --server-id ID [TOOL | --metadata | --command]
 bulwark tools   approve --server-id ID (TOOL | --metadata) [--fingerprint sha256:…]
 bulwark tools   approve --server-id ID --all --fingerprints FILE
 bulwark tools   reject  --server-id ID (TOOL | --metadata)
@@ -685,7 +686,7 @@ bulwark version
 | 0 | Success |
 | 1 | Error (bad configuration, unreadable files) |
 | 2 | Usage error |
-| 3 | Check failed (`audit verify` found a broken chain; `policy test` failed) |
+| 3 | Check failed (`audit verify` found a broken chain; `policy test` failed; `tools list` found items to review; `tools approve` refused a stale or mismatched fingerprint) |
 | upstream's code | `wrap`: the upstream's exit code; **70** if Bulwark itself failed. Because an upstream may also exit with 70, a Bulwark failure is also reported as a `bulwark:`-prefixed stderr line and a `stop` audit record with `reason: internal_error` |
 
 Defaults: `--mode warn` (safe to try; nothing is blocked); `--state-dir` = `$XDG_STATE_HOME/bulwark` (`~/.local/state/bulwark`); config from `--config`, then `$BULWARK_CONFIG`, then `$XDG_CONFIG_HOME/bulwark/config.yaml`.

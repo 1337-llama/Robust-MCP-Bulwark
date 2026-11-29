@@ -28,6 +28,10 @@ type Pins struct {
 	// Analyzers run on every tool (CH-1) and the metadata (CH-2); a high
 	// finding feeds the decision table (spec 003 AC-14, spec 004 AC-10). nil: none.
 	Analyzers *analyzers.Set
+	// Observed receives what the gateway sees, in every mode (spec 005 AC-1);
+	// Command is the launched command recorded there. nil: not recorded.
+	Observed *registry.ObservedStore
+	Command  *registry.Command
 	// Re-check settings (AC-15b, AC-16a, AC-17). MaxAge and MinAge both 0 re-check before every call.
 	MaxAge, MinAge, Timeout time.Duration
 
@@ -36,6 +40,7 @@ type Pins struct {
 	revision string
 	listen   *jsonrpc.Value            // id of the open subscriptions/listen stream with toolsListChanged (2026-07-28)
 	tools    map[string]*jsonrpc.Value // the latest listing's definitions, for re-deciding on a store change (AC-14a)
+	listing  registry.Listing          // the current listing, for the observation file
 	gw       Gateway                   // set by Attach; nil disables gateway-originated requests
 	view     view
 	discover bool                // Bulwark's own server/discover has been sent or was not needed (AC-15)
@@ -113,18 +118,42 @@ func (p *Pins) Handle(ctx context.Context, m *jsonrpc.Message, d Direction, s *S
 // analyze returns the high findings for the decision table and every finding,
 // located under prefix, for the audit record.
 func (p *Pins) analyze(ch string, v *jsonrpc.Value, ctx *analyzers.Context, key, prefix string) ([]registry.Finding, []Finding) {
+	high, all, _ := p.analyzeObs(ch, v, ctx, key, prefix)
+	return high, all
+}
+
+// analyzeObs also returns the findings in observation-file form.
+func (p *Pins) analyzeObs(ch string, v *jsonrpc.Value, ctx *analyzers.Context, key, prefix string) ([]registry.Finding, []Finding, []registry.ObservedFinding) {
+	obs := []registry.ObservedFinding{}
 	if p.Analyzers == nil {
-		return nil, nil
+		return nil, nil, obs
 	}
 	var high []registry.Finding
 	var all []Finding
 	for _, f := range p.Analyzers.Analyze(ch, v, ctx, key) {
 		all = append(all, fromAnalyzer(f, prefix))
+		obs = append(obs, registry.ObservedFinding{Analyzer: f.Analyzer, Rule: f.Rule, Severity: f.Severity.String(), Location: f.Location})
 		if f.Severity == analyzers.High {
 			high = append(high, registry.Finding{Analyzer: f.Analyzer, Rule: f.Rule, Location: f.Location})
 		}
 	}
-	return high, all
+	return high, all, obs
+}
+
+// observe applies fn to the observation file; a failure is recorded, never blocking.
+func (p *Pins) observe(fn func(*registry.Observed)) []Finding {
+	if p.Observed == nil {
+		return nil
+	}
+	err := p.Observed.Update(func(o *registry.Observed) error {
+		o.ServerID, o.Command = p.ServerID, p.Command
+		fn(o)
+		return nil
+	})
+	if err != nil {
+		return []Finding{{Analyzer: "pin", Rule: "pin.observe_error", Severity: "low", Location: err.Error()}}
+	}
+	return nil
 }
 
 func fromAnalyzer(f analyzers.Finding, prefix string) Finding {
@@ -179,6 +208,7 @@ func (p *Pins) list(m *jsonrpc.Message, s *Session, f *registry.File, commandCha
 	if p.hidden == nil || p.fresh { // the first page of a new listing
 		p.hidden, p.tools, p.seen, p.dup, p.fresh = map[string]string{}, map[string]*jsonrpc.Value{}, map[string]bool{}, map[string]bool{}, false
 		p.view.listingTTL = 0
+		p.listing = registry.Listing{Items: map[string]*registry.ObservedItem{}}
 	}
 	hint := normalizeTTL(result.Get("ttlMs"))
 	if hint > 0 && (p.view.listingTTL == 0 || hint < p.view.listingTTL) {
@@ -223,8 +253,12 @@ func (p *Pins) list(m *jsonrpc.Message, s *Session, f *registry.File, commandCha
 		}
 		fp := registry.Tool(t, exclude)
 		actx.Self = name
-		high, af := p.analyze("CH-1", t, actx, fp, "/tools/"+escapePtr(name))
+		high, af, obs := p.analyzeObs("CH-1", t, actx, fp, "/tools/"+escapePtr(name))
 		findings = append(findings, af...)
+		if name != "" {
+			p.listing.Names = append(p.listing.Names, name)
+			p.listing.Items[name] = &registry.ObservedItem{Fingerprint: fp, Snapshot: jsonrpc.Serialize(t), Findings: obs}
+		}
 		dec := registry.Decide(s.Mode, registry.Item{Pin: pin, Fingerprint: fp, Duplicate: dup[name], CommandChanged: commandChanged, High: high})
 		for _, r := range dec.Findings {
 			findings = append(findings, Finding{Analyzer: "pin", Rule: r, Severity: "medium", Location: "/tools/" + name})
@@ -248,6 +282,11 @@ func (p *Pins) list(m *jsonrpc.Message, s *Session, f *registry.File, commandCha
 	}
 	for n := range dup { // later copies are hidden, and calls to the name are refused (AC-1a)
 		p.hidden[n] = "pin:duplicate_name"
+	}
+	if result.Get("nextCursor") == nil { // a complete listing replaces the observed tool set (spec 005 AC-1)
+		p.listing.Duplicate = dup
+		l := p.listing
+		findings = append(findings, p.observe(func(o *registry.Observed) { o.ReplaceTools(l, p.Now()) })...)
 	}
 	if len(approvals) > 0 {
 		if err := p.Store.Update(func(f *registry.File) error {
@@ -500,7 +539,14 @@ func raw(v *jsonrpc.Value) any {
 func (p *Pins) metadata(m *jsonrpc.Message, s *Session, f *registry.File, commandChanged bool) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
 	result := m.Root.Get("result")
 	fp := registry.Metadata(result)
-	high, findings := p.analyze("CH-2", result, nil, fp, "/metadata")
+	high, findings, obs := p.analyzeObs("CH-2", result, nil, fp, "/metadata")
+	findings = append(findings, p.observe(func(o *registry.Observed) {
+		first := p.Now().UTC().Format(time.RFC3339)
+		if o.Metadata != nil && o.Metadata.FirstSeen != "" {
+			first = o.Metadata.FirstSeen
+		}
+		o.Metadata = &registry.ObservedItem{Fingerprint: fp, Snapshot: jsonrpc.Serialize(result), FirstSeen: first, Findings: obs}
+	})...)
 	dec := registry.Decide(s.Mode, registry.Item{Pin: f.Metadata, Fingerprint: fp, CommandChanged: commandChanged, High: high})
 	for _, r := range dec.Findings {
 		findings = append(findings, Finding{Analyzer: "pin", Rule: r, Severity: "medium", Location: "/metadata"})

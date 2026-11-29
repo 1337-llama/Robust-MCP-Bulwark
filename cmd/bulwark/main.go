@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -39,6 +40,11 @@ const usage = `usage:
   bulwark wrap    [--server-id ID] [--mode learn|warn|enforce] [--config FILE] [--state-dir DIR] -- <command> [args...]
   bulwark audit   verify  [--server-id ID | FILE...]
   bulwark audit   tail    [--server-id ID] [--event TYPE] [--follow] [--json]
+  bulwark tools   list    --server-id ID [--json]
+  bulwark tools   diff    --server-id ID [TOOL | --metadata | --command]
+  bulwark tools   approve --server-id ID (TOOL | --metadata | --command) [--fingerprint sha256:...]
+  bulwark tools   approve --server-id ID --all --fingerprints FILE
+  bulwark tools   reject  --server-id ID (TOOL | --metadata)
   bulwark version
 `
 
@@ -56,6 +62,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return verify(args[2:], stdout, stderr)
 	case args[0] == "audit" && len(args) > 1 && args[1] == "tail":
 		return tail(args[2:], stdout, stderr)
+	case args[0] == "tools":
+		return tools(args[1:], stdin, stdout, stderr)
 	case args[0] == "version":
 		fmt.Fprintln(stdout, "bulwark", version)
 		return 0
@@ -169,6 +177,8 @@ func wrap(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		Store: registry.Store{Path: filepath.Join(*stateDir, "pins", id+".json")}, ServerID: id, CommandDigest: digest, Now: time.Now,
 		Event:     func(d map[string]any) { aw.Write(audit.Record{Event: "pin_event", ServerID: id, Detail: d}) },
 		Analyzers: set,
+		Observed:  &registry.ObservedStore{Path: filepath.Join(*stateDir, "pins", id+".observed.json")}, // spec 005 AC-1
+		Command:   observedCommand(argv, digest),
 		MaxAge:    300 * time.Second, MinAge: 30 * time.Second, Timeout: cfg.Limits.GatewayRequestTimeout.Duration,
 	}
 	if sc, ok := cfg.Servers[id]; ok {
@@ -303,4 +313,17 @@ func tail(args []string, stdout, stderr io.Writer) int {
 		fh.Close()
 	}
 	return 0
+}
+
+// observedCommand records what was launched, for `tools diff --command` (spec 005 AC-9a).
+func observedCommand(argv []string, digest string) *registry.Command {
+	c := &registry.Command{Digest: digest, Argv: argv}
+	if p, err := exec.LookPath(argv[0]); err == nil {
+		c.Executable, _ = filepath.Abs(p)
+		if b, err := os.ReadFile(p); err == nil {
+			sum := sha256.Sum256(b)
+			c.ExecutableSHA256 = hex.EncodeToString(sum[:])
+		}
+	}
+	return c
 }

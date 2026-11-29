@@ -64,7 +64,11 @@ func (s Store) Load() (*File, error) {
 
 // Update loads the store under the lock, applies fn, and saves atomically
 // (temp file + rename, mode 0600), so concurrent writers never lose updates.
-func (s Store) Update(fn func(*File) error) error {
+func (s Store) Update(fn func(*File) error) error { return s.UpdateThen(fn, nil) }
+
+// UpdateThen is Update, then runs after (if not nil) while the lock is still
+// held: the CLI appends its audit record there (spec 005 AC-14).
+func (s Store) UpdateThen(fn func(*File) error, after func() error) error {
 	if err := os.MkdirAll(filepath.Dir(s.Path), 0o700); err != nil {
 		return err
 	}
@@ -84,12 +88,23 @@ func (s Store) Update(fn func(*File) error) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(s.Path), ".pins-*")
+	if err := writeAtomic(s.Path, append(b, '\n')); err != nil {
+		return err
+	}
+	if after != nil {
+		return after()
+	}
+	return nil
+}
+
+// writeAtomic writes b to path through a synced temp file and a rename, mode 0600.
+func writeAtomic(path string, b []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(append(b, '\n')); err != nil {
+	if _, err := tmp.Write(b); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -103,7 +118,7 @@ func (s Store) Update(fn func(*File) error) error {
 	if err := os.Chmod(tmp.Name(), 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), s.Path)
+	return os.Rename(tmp.Name(), path)
 }
 
 // Approve records the current definition as approved (learn mode and the CLI
