@@ -1,6 +1,6 @@
 # Specs
 
-Each spec is one vertical slice of v0.1, traced to requirements in [DESIGN.md](../DESIGN.md) §2 and listed in the §15 backlog. Each spec folder holds `spec.md` (what and why: EARS acceptance criteria), `plan.md` (how), and `tasks.md` (ordered, test-first steps).
+Each spec is one vertical slice of v0.1 or v0.2, traced to requirements in [DESIGN.md](../DESIGN.md) §2 and listed in the §15 backlog. Each spec folder holds `spec.md` (what and why: EARS acceptance criteria), `plan.md` (how), and `tasks.md` (ordered, test-first steps).
 
 **Review process:** a spec's three files are reviewed together in one PR by an independent reviewer session. Claude merges the PR, under the maintainer's standing instruction, once no blockers remain ([WORKFLOW.md](../docs/WORKFLOW.md), Stage 2). Merging sets the spec to `Ready`. Implementation starts only from a `Ready` spec, and the spec becomes `Done` when its last task is merged.
 
@@ -14,3 +14,4 @@ Each spec is one vertical slice of v0.1, traced to requirements in [DESIGN.md](.
 | [006](006-policy/spec.md) | Policy engine, argument roles, MRTR checks, `policy test` | M3 | Done |
 | [007](007-secrets/spec.md) | Secret detection and redaction | M3 | Done |
 | [008](008-release/spec.md) | One-command demo and release pipeline | M3 | Done |
+| [009](009-aggregation/spec.md) | Multi-server aggregation (`bulwark serve`) | M4 | Ready |
