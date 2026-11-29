@@ -16,7 +16,7 @@ func TestConfigPerControlKind(t *testing.T) {
 		"secrets:aws-access-key":     {"", "deny", "audit"},
 		"mrtr:unmatched_retry":       {"", "audit", "enforce"},
 	} {
-		c, err := config.Parse([]byte(Config(control, nil)))
+		c, err := config.Parse([]byte(Config(control, nil, "")))
 		if err != nil {
 			t.Fatalf("%s: %v", control, err)
 		}
@@ -34,11 +34,11 @@ func TestConfigPerControlKind(t *testing.T) {
 
 // Verifies: FR-004 (spec 001 AC-27, spec 005 AC-18: a run's arg_roles reach its configuration)
 func TestConfigArgRoles(t *testing.T) {
-	c, err := config.Parse([]byte(Config("policy:l01", map[string]map[string]string{"read_note": {"path": "fs_path"}})))
+	c, err := config.Parse([]byte(Config("policy:l01", map[string]map[string]string{"read_note": {"path": "fs_path"}}, "/tmp/p")))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Servers["lab"].ArgRoles["read_note"]["path"] != "fs_path" {
+	if c.Servers["lab"].ArgRoles["read_note"]["path"] != "fs_path" || len(c.Policy.Dirs) != 1 || c.Policy.Dirs[0] != "/tmp/p" {
 		t.Fatalf("roles %+v", c.Servers)
 	}
 }

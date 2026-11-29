@@ -1,0 +1,79 @@
+package pipeline
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/policy"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/registry"
+)
+
+// Policy evaluates the operator's Rego policy on every tools/call that reaches
+// it (spec 006 AC-8): after the MRTR checks and the pin check.
+type Policy struct {
+	Engine                  *policy.Engine
+	Store                   registry.Store
+	ServerID, CommandDigest string
+	Roles                   map[string]map[string]string // tool -> argument -> role (configuration)
+	Observed                *registry.ObservedStore      // the tools' current findings, as policy input
+}
+
+func (*Policy) Name() string { return "policy" }
+
+func (p *Policy) Match(m *jsonrpc.Message, d Direction, _ *Session) bool {
+	return p.Engine != nil && d == ClientToServer && m.Kind == jsonrpc.Request && m.Method == "tools/call"
+}
+
+func (p *Policy) Handle(ctx context.Context, m *jsonrpc.Message, _ Direction, s *Session) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
+	params := m.Root.Get("params")
+	name := target("tools/call", params)
+	c := policy.Call{ServerID: p.ServerID, CommandDigest: p.CommandDigest, Tool: name, PinStatus: "missing", ArgRoles: p.Roles[name],
+		Arguments: params.Get("arguments"), Revision: s.Revision, Mode: s.Mode,
+		IsRetry: params.Get("inputResponses") != nil || params.Get("requestState") != nil, InputResponses: params.Get("inputResponses")}
+	if f, err := p.Store.Load(); err == nil {
+		if pin := f.Tools[name]; pin != nil {
+			c.PinStatus = pin.Status
+			c.Annotations, c.Required = pinned(pin.Snapshot)
+		}
+	}
+	if p.Observed != nil {
+		if o, err := p.Observed.Load(); err == nil && o.Tools[name] != nil {
+			for _, f := range o.Tools[name].Findings {
+				c.Findings = append(c.Findings, map[string]any{"analyzer": f.Analyzer, "rule": f.Rule, "severity": f.Severity, "location": f.Location})
+			}
+		}
+	}
+	dec := p.Engine.Decide(ctx, policy.Input(c))
+	if s.Detail == nil {
+		s.Detail = map[string]any{}
+	}
+	s.Detail["policy_decision"] = dec.Outcome
+	if dec.Reason != "" {
+		s.Detail["policy_reason"] = dec.Reason // eval_error | timeout (AC-5)
+	}
+	if dec.Outcome == "allow" {
+		return Forward, m, nil, nil, nil
+	}
+	if s.Mode != "enforce" { // warn, learn: forwarded, with the decision and controls recorded (AC-8)
+		return Forward, m, nil, dec.Controls, nil
+	}
+	reply, err := blockReply(m, dec.Controls[0], s.Revision)
+	return Block, reply, nil, dec.Controls, err
+}
+
+// pinned reads annotations and inputSchema.required from a pinned snapshot.
+func pinned(snapshot any) (map[string]any, []string) {
+	b, err := json.Marshal(snapshot)
+	if err != nil {
+		return nil, nil
+	}
+	var t struct {
+		Annotations map[string]any `json:"annotations"`
+		InputSchema struct {
+			Required []string `json:"required"`
+		} `json:"inputSchema"`
+	}
+	json.Unmarshal(b, &t)
+	return t.Annotations, t.InputSchema.Required
+}

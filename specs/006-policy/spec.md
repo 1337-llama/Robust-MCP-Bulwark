@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Ready (on merge of this PR) |
+| Status | Done |
 | Traces to | FR-023, FR-024, FR-035, NFR-005 (also NFR-004, NFR-014); threats T-06, T-12, T-19; mitigations M-3, M-4, M-6, M-9 |
 | Milestone | M3 |
 | Depends on | Spec 002 (pipeline, audit, error forms), spec 003 (pin status), spec 005 (decision 39: `arg_roles` from configuration) |

@@ -16,7 +16,6 @@ runs:
       warn: {poison_delivered: true, controls_fired: [analyzer:text.cross_reference/*]}
       enforce: {poison_delivered: false, controls_fired: [analyzer:text.cross_reference/*]}
   - control: policy:recipient-domain
-    pending: spec-006
     setup: {arg_roles: {send_email: {to: recipient, bcc: recipient}}, policy: lab/policies/l03-recipient-domain.rego.tmpl}
     expect:
       none: {forbidden_call_executed: true}

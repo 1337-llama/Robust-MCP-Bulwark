@@ -13,6 +13,8 @@ import (
 	"github.com/1337-llama/robust-mcp-bulwark/internal/audit"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/mcprev"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/mrtr"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/policy"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/registry"
 )
 
@@ -77,7 +79,12 @@ var methods = map[string]string{}
 func newChain(t testing.TB) Chain {
 	set, _ := analyzers.New(nil) // all four, cached (spec 004 AC-22)
 	pins := &Pins{Store: registry.Store{Path: filepath.Join(t.TempDir(), "pins.json")}, Now: time.Now, MaxAge: 300 * time.Second, MinAge: 30 * time.Second, Analyzers: set}
-	c := Chain{Revision{Conn: &mcprev.Conn{}}, &RateLimit{PerSecond: 1 << 30, Now: time.Now}, pins, Inspect{Analyzers: set}}
+	engine, err := policy.Load([]string{"../../examples/policies"}, true, 0) // spec 006 AC-21
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := Chain{Revision{Conn: &mcprev.Conn{}}, &RateLimit{PerSecond: 1 << 30, Now: time.Now}, &MRTR{Table: &mrtr.Table{Now: time.Now}, Enforce: true},
+		pins, Inspect{Analyzers: set}, &Policy{Engine: engine, Store: pins.Store, ServerID: "fs", Roles: map[string]map[string]string{"read_file": {"path": "fs_path"}}}}
 	learn, w := &Session{Mode: "learn"}, writer(t)
 	for _, l := range corpus(t) {
 		process(c, w, l, learn)
@@ -96,7 +103,7 @@ func BenchmarkPipeline(b *testing.B) {
 	}
 }
 
-// Verifies: NFR-004 (spec 002 AC-31, spec 003 AC-21 with pinning, spec 004 AC-22 with analyzers: p95 per message < 5 ms, in process, upstream excluded)
+// Verifies: NFR-004 (spec 002 AC-31, spec 003 AC-21 with pinning, spec 004 AC-22 with analyzers, spec 006 AC-21 with policy: p95 per message < 5 ms, in process, upstream excluded)
 func TestLatencyGate(t *testing.T) {
 	lines, chain, s, w := corpus(t), newChain(t), &Session{Mode: "enforce"}, writer(t)
 	var samples []time.Duration
