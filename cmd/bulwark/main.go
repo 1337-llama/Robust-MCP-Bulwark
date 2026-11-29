@@ -40,9 +40,10 @@ var validID = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 // validServerID: the id becomes a path segment and a glob. "." and ".." would make
 // audit/<id> the state directory or its parent, and "<x>.observed" would make
-// pins/<id>.json the observation file of server <x>.
+// pins/<id>.json the observation file of server <x> (in any case, since macOS
+// and Windows file systems ignore case).
 func validServerID(id string) bool {
-	return validID.MatchString(id) && id != "." && id != ".." && !strings.HasSuffix(id, ".observed")
+	return validID.MatchString(id) && id != "." && id != ".." && !strings.HasSuffix(strings.ToLower(id), ".observed")
 }
 
 const usage = `usage:
@@ -254,6 +255,10 @@ func verify(args []string, stdout, stderr io.Writer) int {
 	if fs.Parse(args) != nil {
 		return 2
 	}
+	if *serverID != "" && !validServerID(*serverID) { // it becomes a glob
+		fmt.Fprintln(stderr, "bulwark: audit: invalid --server-id")
+		return 2
+	}
 	files := fs.Args()
 	if len(files) == 0 {
 		files = auditFiles(*stateDir, *serverID)
@@ -291,6 +296,10 @@ func tail(args []string, stdout, stderr io.Writer) int {
 	asJSON := fs.Bool("json", false, "print records as JSON lines")
 	stateDir := fs.String("state-dir", defaultStateDir(), "state directory")
 	if fs.Parse(args) != nil {
+		return 2
+	}
+	if *serverID != "" && !validServerID(*serverID) { // it becomes a glob
+		fmt.Fprintln(stderr, "bulwark: audit: invalid --server-id")
 		return 2
 	}
 	files := auditFiles(*stateDir, *serverID)

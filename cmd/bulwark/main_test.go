@@ -60,12 +60,18 @@ func TestCLI(t *testing.T) {
 	}
 	// "s.observed" would make pins/s.observed.json, the observation file of server "s";
 	// "." and ".." would turn audit/<id> into the state directory or its parent.
-	for _, id := range []string{"../x", ".", "..", "s.observed"} {
+	// "s.OBSERVED" is the same file as "s.observed" on macOS and Windows.
+	for _, id := range []string{"../x", ".", "..", "s.observed", "s.OBSERVED"} {
 		if code, _, _ := bulwark(t, "", "wrap", "--server-id", id, "--state-dir", state, "--", "true"); code != 1 {
 			t.Errorf("wrap accepted server id %q: %d", id, code)
 		}
 		if code, _, _ := bulwark(t, "", "tools", "list", "--server-id", id, "--state-dir", state); code != 2 {
 			t.Errorf("tools accepted server id %q: %d", id, code)
+		}
+		for _, sub := range []string{"verify", "tail"} {
+			if code, _, _ := bulwark(t, "", "audit", sub, "--server-id", id, "--state-dir", state); code != 2 {
+				t.Errorf("audit %s accepted server id %q: %d", sub, id, code)
+			}
 		}
 	}
 }
