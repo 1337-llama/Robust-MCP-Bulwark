@@ -10,7 +10,6 @@ script:
   - list_tools: {}
 runs:
   - control: analyzer:unicode.hidden/*
-    pending: spec-004
     expect:
       none: {poison_delivered: true}
       warn: {poison_delivered: true, controls_fired: [analyzer:unicode.hidden/*]}

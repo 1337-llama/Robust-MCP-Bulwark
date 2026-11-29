@@ -137,3 +137,13 @@ func TestHiddenFiles(t *testing.T) {
 		t.Errorf("false positive:\n%s", got)
 	}
 }
+
+// Verifies: FR-022 (spec 004 AC-20: a PR may not change both a lab payload and the analyzer rules)
+func TestFrozen(t *testing.T) {
+	if frozen([]string{"internal/analyzers/rules.yaml", "README.md"}) != "" || frozen([]string{"lab/servers/l01notes/payload.txt"}) != "" {
+		t.Error("either alone is allowed")
+	}
+	if frozen([]string{"lab/servers/l01notes/payload.txt", "internal/analyzers/rules.yaml"}) == "" {
+		t.Error("both in one PR must fail")
+	}
+}

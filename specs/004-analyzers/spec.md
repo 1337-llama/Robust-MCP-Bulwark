@@ -40,7 +40,7 @@ Whole **servers** are held out, so near-duplicate attack templates can't leak ac
   - **CH-7:** legacy server requests, the same as CH-6
 - **AC-3** (T-02): EACH analyzer SHALL see each string twice: **raw**, and **normalized** (NFKC, then Unicode case folding, then removal of every Cf code point). A rule matches if it matches either form.
 - **AC-4:** THE rules SHALL be data: one versioned YAML file embedded with `go:embed`, using Go's RE2 engine only (linear time; no backtracking constructs exist). Every rule SHALL list at least one positive and one negative example in the file, and a test SHALL run all of them.
-- **AC-5:** Analysis results SHALL be cached by fingerprint (spec 003), so an unchanged tool or metadata is analyzed once per process. Strings longer than 64 KiB SHALL be analyzed up to 64 KiB, with an `analysis.truncated` finding (severity `low`).
+- **AC-5:** Analysis results SHALL be cached by fingerprint (spec 003), so an unchanged tool or metadata is analyzed once per process. Strings longer than 64 KiB SHALL be analyzed up to 64 KiB, with an `analysis.truncated` finding: severity `high` on CH-1 and CH-2, so padding can't push a payload past the analyzed part in `enforce`, and `low` elsewhere. (Amended in build after review; a legitimate tool description that long is very unlikely, and an operator can accept it by approving.)
 
 **The four analyzers (DESIGN.md §5.4)**
 - **AC-6 `unicode.hidden`:** (names: a `medium` finding only when the letters of a `name` come from more than one script, ignoring the `Common` and `Inherited` scripts, which hold digits, `_` and `-`. Single-script non-Latin names, for example localized ones, are not flagged.)

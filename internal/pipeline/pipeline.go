@@ -31,6 +31,8 @@ type Finding struct {
 	Rule     string `json:"rule"`
 	Severity string `json:"severity"`
 	Location string `json:"location,omitempty"`
+	Channel  string `json:"channel,omitempty"`
+	Excerpt  string `json:"excerpt,omitempty"`
 }
 
 // Gateway is what the proxy offers interceptors for gateway-originated traffic.

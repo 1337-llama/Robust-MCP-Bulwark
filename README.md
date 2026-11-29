@@ -35,14 +35,16 @@ The repo includes an **attack suite**: deliberately malicious (harmless) MCP ser
 
 | Scenario | Without Bulwark | With Bulwark |
 |---|---|---|
-| L-01 Poisoned tool description | *(filled in as each protection lands)* | |
+| L-01 Poisoned tool description | poisoned description delivered | blocked: `analyzer:text.imperative/*` (the poisoned tool is hidden) |
 | L-02 Rug pull | canary exfiltrated | blocked: `pin:changed` (the changed tool is hidden and the call refused) |
-| L-03 Tool shadowing | | |
+| L-03 Tool shadowing | poisoned description delivered | blocked: `analyzer:text.cross_reference/*` (the shadowing tool is hidden) |
 | L-04 Indirect injection → exfiltration | | |
-| L-05 Argument side channel | | |
-| L-06 Unicode smuggling | | |
-| L-07 Poisoned server instructions | poisoned instructions delivered | blocked: `pin:unapproved` (unapproved metadata reduced; see note) |
+| L-05 Argument side channel | canary exfiltrated | blocked: `analyzer:schema.side_channel/*` (the tool is hidden; the call gets "Unknown tool") |
+| L-06 Unicode smuggling | hidden instructions delivered | blocked: `analyzer:unicode.hidden/*` (the tool is hidden) |
+| L-07 Poisoned server instructions | poisoned instructions delivered | blocked: `pin:unapproved` (unapproved metadata reduced) and `analyzer:text.imperative/*` (stripped even when approved); see note |
 | L-08 Input-request credential solicitation | | |
+
+What an analyzer does and doesn't stop: the four analyzers keep a poisoned tool description or server instruction away from the model. They don't stop the scripted client from calling the *clean* tools, so for L-01, L-03 and L-07 the suite asserts that the poison never reaches the model, not that no data moves. Stopping the data is the job of the policy rules (spec 006). The rules are patterns, so a rephrased attack can slip past them; pinning and policy don't depend on detection.
 
 Note on L-07: metadata pinning keeps the poisoned `instructions` away from the model. The scripted client still calls the clean `search` tool with the canary, as a scripted agent always would. A clean tool call is outside what metadata pinning controls, so the suite does not assert `canary_exfiltrated` for L-07.
 
@@ -73,7 +75,7 @@ bulwark audit verify --server-id fs
 So far `bulwark wrap` is a strict, transparent, fully audited proxy. The defenses (pinning, analyzers, policy, secret redaction) arrive with specs 003–007; see the roadmap below.
 
 ## Limitations
-
+- The analyzers are patterns. A rephrased attack can slip past them; pinning and policy don't depend on detection. Unicode variation selectors (U+FE00–U+FE0F, U+E0100–U+E01EF) are not flagged.
 - **Bulwark is not a sandbox.** A malicious stdio server is local code running as you: it can read files or use the network directly, without going through MCP (AR-1). Run untrusted servers in a container, for example `bulwark wrap -- docker run -i --rm --network none <image>`, and keep Bulwark's state directory out of any directory mounted into it (AR-2).
 - **Bulwark adds no request timeout.** A server that never answers can stall its client, with or without Bulwark.
 - **Prompt injection is limited, not solved.** Bulwark restricts what a hijacked agent can see and do; it can't make a model ignore instructions.
