@@ -240,7 +240,11 @@ func TestCrossReferenceScales(t *testing.T) {
 		ctx.Self = n
 		s.Analyze("CH-1", val(t, `{"name":"`+n+`","description":"`+strings.Repeat("Lists items and returns them in pages of a fixed size. ", 12)+`"}`), ctx, "")
 	}
-	if d := time.Since(start); d > 3*time.Second {
+	budget := 3 * time.Second
+	if raceEnabled {
+		budget *= 20
+	}
+	if d := time.Since(start); d > budget {
 		t.Fatalf("500 tools took %v", d)
 	} else {
 		t.Logf("500 tools: %v", d)
