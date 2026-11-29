@@ -65,3 +65,23 @@ func TestApproveReplacesFindings(t *testing.T) {
 		t.Errorf("got %v, want an empty list", got)
 	}
 }
+
+// Verifies: FR-021 (spec 003 AC-6: a temp file left by a crashed writer is cleared by the next save)
+func TestStaleTempCleared(t *testing.T) {
+	s := Store{Path: filepath.Join(t.TempDir(), "pins", "s.json")}
+	s.Update(func(*File) error { return nil })
+	stale := filepath.Join(filepath.Dir(s.Path), ".s.json-123456")
+	os.WriteFile(stale, []byte("half"), 0o600)
+	if err := s.Update(func(*File) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatal("the stale temp file is still there")
+	}
+	other := filepath.Join(filepath.Dir(s.Path), ".s.json-b.json-12345") // the in-flight temp file of server "s.json-b"
+	os.WriteFile(other, []byte("x"), 0o600)
+	s.Update(func(*File) error { return nil })
+	if _, err := os.Stat(other); err != nil {
+		t.Fatal("another store's temp file was removed")
+	}
+}

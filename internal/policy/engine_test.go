@@ -66,11 +66,11 @@ func TestLoaderRules(t *testing.T) {
 func TestDecide(t *testing.T) {
 	ctx := context.Background()
 	load := func(src string, baseline bool, timeout time.Duration) *Engine {
-		files := map[string]string{}
+		var dirs []string
 		if src != "" {
-			files["p.rego"] = "package bulwark.authz\n" + src
+			dirs = []string{dir(t, map[string]string{"p.rego": "package bulwark.authz\n" + src})}
 		}
-		e, err := Load([]string{dir(t, files)}, baseline, timeout)
+		e, err := Load(dirs, baseline, timeout)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -142,5 +142,12 @@ func TestFindingsInput(t *testing.T) {
 	in["findings"] = []any{map[string]any{"analyzer": "text.imperative", "rule": "r", "severity": "high", "location": "/description"}}
 	if dec := e.Decide(context.Background(), in); dec.Outcome != "deny" {
 		t.Fatalf("%+v", dec)
+	}
+}
+
+// Verifies: FR-023 (spec 006 AC-4: a configured policy directory with no policies fails to load)
+func TestEmptyPolicyDir(t *testing.T) {
+	if _, err := Load([]string{dir(t, map[string]string{"only_test.rego": "package bulwark.authz_test\n"})}, true, 0); err == nil {
+		t.Fatal("a directory with no policies loaded")
 	}
 }

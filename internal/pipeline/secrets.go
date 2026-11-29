@@ -28,10 +28,12 @@ func (x *Secrets) Match(m *jsonrpc.Message, d Direction, s *Session) bool {
 }
 
 // isBinary: base64 blobs are not scanned (AR-9): an image or audio content
-// item's data, and a resource's blob. error.data and other data members are.
+// item's data, and a resource's blob (an object with a uri). error.data and
+// any other data or blob member are scanned.
 func isBinary(obj *jsonrpc.Value, member string) bool {
 	if member == "blob" {
-		return true
+		u := obj.Get("uri")
+		return u != nil && u.Kind == jsonrpc.String
 	}
 	t := obj.Get("type")
 	return member == "data" && t != nil && t.Kind == jsonrpc.String && (t.Str == "image" || t.Str == "audio")

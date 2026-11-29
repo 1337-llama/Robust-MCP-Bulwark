@@ -68,6 +68,16 @@ func Modules(dirs []string, baselineAllow, tests bool) (map[string]string, error
 		if err != nil {
 			return nil, fmt.Errorf("policy directory %s: %w", d, err)
 		}
+		policies := 0
+		for _, e := range entries {
+			f := filepath.Join(d, e.Name())
+			if !e.IsDir() && strings.HasSuffix(f, ".rego") && !strings.HasSuffix(f, "_test.rego") {
+				policies++
+			}
+		}
+		if policies == 0 { // a configured directory is expected to hold policies; an empty one is a mistake
+			return nil, fmt.Errorf("policy directory %s has no .rego policy files", d)
+		}
 		for _, e := range entries {
 			f := filepath.Join(d, e.Name())
 			if e.IsDir() || !strings.HasSuffix(f, ".rego") || (strings.HasSuffix(f, "_test.rego") && !tests) {
