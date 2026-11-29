@@ -15,4 +15,4 @@ Each spec is one vertical slice of v0.1 or v0.2, traced to requirements in [DESI
 | [007](007-secrets/spec.md) | Secret detection and redaction | M3 | Done |
 | [008](008-release/spec.md) | One-command demo and release pipeline | M3 | Done |
 | [009](009-aggregation/spec.md) | Multi-server aggregation (`bulwark serve`) | M4 | Ready |
-| [010](010-taint/spec.md) | Session taint tracking | M4 | Draft |
+| [010](010-taint/spec.md) | Session taint tracking | M4 | Ready |
