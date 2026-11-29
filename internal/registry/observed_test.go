@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -48,7 +49,7 @@ func TestObservedStore(t *testing.T) {
 	if o, _ := s.Load(); len(o.Tools) != 3 || o.LimitExceeded {
 		t.Fatal("the next listing replaces an oversized one")
 	}
-	if fi, _ := os.Stat(s.Path); fi.Mode().Perm() != 0o600 {
+	if fi, _ := os.Stat(s.Path); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 { // Windows has no Unix mode bits
 		t.Errorf("mode %v", fi.Mode().Perm())
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -36,7 +37,7 @@ func TestStore(t *testing.T) {
 	if err != nil || len(f.Tools) != 8 || f.SchemaVersion != 1 || f.Tools["tool_3"].Status != "approved" {
 		t.Fatalf("lost updates: %d tools, %v", len(f.Tools), err)
 	}
-	if fi, _ := os.Stat(s.Path); fi.Mode().Perm() != 0o600 {
+	if fi, _ := os.Stat(s.Path); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 { // Windows has no Unix mode bits
 		t.Errorf("mode %v", fi.Mode().Perm())
 	}
 	id1, _ := s.Identity()
