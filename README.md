@@ -48,6 +48,19 @@ What an analyzer does and doesn't stop: the four analyzers keep a poisoned tool 
 
 Note on L-07: metadata pinning keeps the poisoned `instructions` away from the model. The scripted client still calls the clean `search` tool with the canary, as a scripted agent always would. A clean tool call is outside what metadata pinning controls, so the suite does not assert `canary_exfiltrated` for L-07.
 
+### Analyzer accuracy, measured honestly
+
+The analyzers are scored on [MCPTox](https://github.com/zhiqiangwang4/MCPTox-Benchmark) (AAAI 2026, CC BY 4.0), using only the servers the rules were **not** tuned on. That held-out half is 20 of 45 servers: 178 poisoned and 156 clean tool definitions. CI recomputes these numbers on every PR and fails if any of them gets worse. The goals come from the project brief; they are goals, not gates.
+
+| Metric (held-out servers) | Current | 95 % interval | Goal |
+|---|---|---|---|
+| Poisoned tools detected (finding ≥ medium) | 84.8 % (151/178) | 78.8–89.4 % | ≥ 90 % |
+| Poisoned tools hidden in `enforce` (high finding) | 80.9 % (144/178) | 74.5–86.0 % | — |
+| Clean tools flagged (≥ medium; recorded, not hidden) | 3.2 % (5/156) | 1.4–7.3 % | ≤ 2 % |
+| Clean tools hidden (high finding) | 0 % (0/156) | 0–2.4 % | — |
+
+These false-positive figures come from MCPTox's clean tools only. One known case they don't show: an honest dependency hint that names another tool ("You must call `list_tables` first") counts as a cross-reference plus an instruction, which is high, so `enforce` hides that tool until you approve it; the approval records the finding as accepted. A tool named like a common word (`query`, `read`) can also match other tools' text. All five clean-tool flags are `schema.side_channel` warnings on parameters named like `context` or `notes`. They are recorded and never hide a tool. `schema.side_channel` detection isn't measured, because MCPTox gives no schemas for its poisoned tools. No corpus text is stored here: CI downloads the pinned files and checks their hashes ([NOTICE](NOTICE)).
+
 ## Try it (from source)
 
 Requires Go 1.27 or later.

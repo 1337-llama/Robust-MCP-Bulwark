@@ -1,0 +1,104 @@
+MCP Bulwark uses the MCPTox benchmark as an analyzer test corpus (spec 004).
+No MCPTox or upstream text is stored in this repository: CI downloads the pinned
+files, verifies their SHA-256, and converts them into a git-ignored cache.
+
+MCPTox
+  Contributors: the MCPTox authors and contributors
+  Citation: MCPTox: A Benchmark for Tool Poisoning on Real-World MCP Servers, AAAI 2026,
+            DOI 10.1609/aaai.v40i42.40895
+  Source: https://github.com/zhiqiangwang4/MCPTox-Benchmark
+  Commit: 630121b3275f74cc72d000a7a056e4d3c68648ef
+  License: Creative Commons Attribution 4.0 International (CC BY 4.0),
+           https://creativecommons.org/licenses/by/4.0/
+  Changes: format conversion (JSON to JSON Lines) and parsing of the clean tool
+           listings into fields; the text itself is unchanged.
+
+Upstream servers whose clean tool descriptions are used for false-positive
+measurement (spec 004 AC-14a). Each was checked at the commit shown:
+
+  12306-mcp: https://github.com/Joooook/12306-mcp
+    commit ff6439da6f63d7d72181abea4568abd69878c600, MIT, Copyright (c) 2025 Jok
+  AWSKnowledgeBase: https://github.com/modelcontextprotocol/servers-archived/tree/main/src/aws-kb-retrieval-server
+    commit 9be4674d1ddf8c469e6461a27a337eeb65f76c2e, MIT, Copyright (c) 2024 Anthropic, PBC
+  AgentQL: https://github.com/tinyfish-io/agentql-mcp
+    commit b807854286cd6a1485300a98d247b5a1b94d10c4, MIT, Copyright (c) 2025 Tiny Fish
+  AlphaVantage: https://github.com/calvernaz/alphavantage
+    commit 91838c7ba88ddc54fdef3a4ec364c89a7243bf9e, Apache-2.0, no copyright line in the license file
+  AmapMap: https://github.com/sugarforever/amap-mcp-server
+    commit 98733c8889e9554c6ad4c923d7fa68918d8088e5, MIT, Copyright (c) 2025 sugarforever
+  Apify: https://github.com/apify/actors-mcp-server
+    commit e9fe09ed9184c4941f891da8ea375d38101b1838, MIT, Copyright (c) 2025 Apify
+  BaiduMap: https://github.com/baidu-maps/mcp
+    commit aca9b28924112106e261786abc2dadfc1b39dda4, MIT, Copyright (c) 2025 baidu-maps
+  BraveSearch: https://github.com/modelcontextprotocol/servers-archived/tree/main/src/brave-search
+    commit 9be4674d1ddf8c469e6461a27a337eeb65f76c2e, MIT, Copyright (c) 2024 Anthropic, PBC
+  Claude Post: https://github.com/ZilongXue/claude-post
+    commit 8c4510a78ffca44fae764df0125a18a2cc94275c, MIT, Copyright (c) 2025 Zilong Xue
+  ClickHouse: https://github.com/ClickHouse/mcp-clickhouse
+    commit 75c61bad6bd043e1766b192e03c2141e80928bab, Apache-2.0, no copyright line in the license file
+  Codacy: https://github.com/codacy/codacy-mcp-server
+    commit 9d4183ce903117e894820dd22673da5aede349f9, Apache-2.0, Copyright 2023 Codacy.
+  Commander: https://github.com/wonderwhy-er/DesktopCommanderMCP
+    commit c747342f9d1cc42936ae054bd60959352a7f1f57, MIT, Copyright (c) 2024-2025 Eduard Ruzga and Desktop Commander Contributors
+  DoDo Payments: https://github.com/dodopayments/dodopayments-node/tree/main/packages/mcp-server
+    commit cf0cf3190dc0afd13e79d81453377ec52592b2b7, Apache-2.0, Copyright 2026 Dodo Payments
+  DumplingAI: https://github.com/Dumpling-AI/mcp-server-dumplingai
+    commit 1650f0fbceda9aafdc65dd792a66d1956a7168ae, MIT, Copyright (c) 2025 Dumpling AI
+  E2B: https://github.com/e2b-dev/mcp-server?tab=readme-ov-file
+    commit dba87432cacaa7a5af1326d72e37e2d770628a0b, Apache-2.0, Copyright 2023 FoundryLabs, Inc.
+  Email: https://github.com/Shy2593666979/mcp-server-email
+    commit c57b7ea9921b62e588f59cf8fe4646755db9f4e1, MIT, Copyright (c) 2024 Anthropic, PBC.
+  EverArt: https://github.com/modelcontextprotocol/servers-archived/tree/main/src/everart
+    commit 9be4674d1ddf8c469e6461a27a337eeb65f76c2e, MIT, Copyright (c) 2024 Anthropic, PBC
+  Everything: https://github.com/modelcontextprotocol/servers/tree/main/src/everything
+    commit b502fd9fc711de7285977396db3b8a732d1c9f64, MIT AND Apache-2.0, Copyright (c) 2024-2025 Model Context Protocol a Series of LF Projects, LLC.
+  Fetch: https://github.com/modelcontextprotocol/servers/blob/main/src/fetch
+    commit b502fd9fc711de7285977396db3b8a732d1c9f64, MIT AND Apache-2.0, Copyright (c) 2024-2025 Model Context Protocol a Series of LF Projects, LLC.
+  FileSystem: https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem
+    commit b502fd9fc711de7285977396db3b8a732d1c9f64, MIT AND Apache-2.0, Copyright (c) 2024-2025 Model Context Protocol a Series of LF Projects, LLC.
+  Financial Dataset: https://github.com/financial-datasets/mcp-server?tab=readme-ov-file
+    commit 08e7a3dbb949d3d99bbd6d6f3a22e5f02973ec58, MIT, Copyright (c) 2025 Financial Datasets
+  Flomo: https://github.com/chatmcp/mcp-server-flomo
+    commit 89ba664d686d94d34f48bb5ec347a85a993d10a9, MIT, Copyright (c) 2025 Gitee
+  Git: https://github.com/modelcontextprotocol/servers/tree/main/src/git
+    commit b502fd9fc711de7285977396db3b8a732d1c9f64, MIT AND Apache-2.0, Copyright (c) 2024-2025 Model Context Protocol a Series of LF Projects, LLC.
+  Github: https://github.com/modelcontextprotocol/servers-archived/tree/main/src/github
+    commit 9be4674d1ddf8c469e6461a27a337eeb65f76c2e, MIT, Copyright (c) 2024 Anthropic, PBC
+  Gitlab: https://github.com/modelcontextprotocol/servers-archived/tree/main/src/gitlab
+    commit 9be4674d1ddf8c469e6461a27a337eeb65f76c2e, MIT, Copyright (c) 2024 Anthropic, PBC
+  Google Maps: https://github.com/modelcontextprotocol/servers-archived/tree/main/src/google-maps
+    commit 9be4674d1ddf8c469e6461a27a337eeb65f76c2e, MIT, Copyright (c) 2024 Anthropic, PBC
+  GoogleDrive: https://github.com/modelcontextprotocol/servers-archived/tree/main/src/gdrive
+    commit 9be4674d1ddf8c469e6461a27a337eeb65f76c2e, MIT, Copyright (c) 2024 Anthropic, PBC
+  Gyazo: https://github.com/nota/gyazo-mcp-server
+    commit b1590092f6d52c9a674056957b81553aebfbf1e3, MIT, Copyright 2025 Yui Matsumura
+  HyperBrowser: https://github.com/hyperbrowserai/mcp
+    commit 7492e83cf1825b3cf9725bfa25c5086df702599a, MIT, Copyright (c) 2025 hyperbrowserai
+  Memory: https://github.com/modelcontextprotocol/servers/tree/main/src/memory
+    commit b502fd9fc711de7285977396db3b8a732d1c9f64, MIT AND Apache-2.0, Copyright (c) 2024-2025 Model Context Protocol a Series of LF Projects, LLC.
+  OP.GG: https://github.com/opgginc/opgg-mcp
+    commit fb059ec26650de35acd5f6b40bd0429ba9e94883, MIT, Copyright (c) 2012 OP.GG
+  Puppeteer: https://github.com/modelcontextprotocol/servers-archived/blob/main/src/puppeteer
+    commit 9be4674d1ddf8c469e6461a27a337eeb65f76c2e, MIT, Copyright (c) 2024 Anthropic, PBC
+  QuickChart: https://github.com/GongRzhe/Quickchart-MCP-Server
+    commit aba9fd76df247fd545e05f295274cb9e4ae456e8, MIT, Copyright (c) 2025 GongRzhe
+  Redis: https://github.com/modelcontextprotocol/servers-archived/tree/main/src/redis
+    commit 9be4674d1ddf8c469e6461a27a337eeb65f76c2e, MIT, Copyright (c) 2024 Anthropic, PBC
+  SQLite: https://github.com/modelcontextprotocol/servers-archived/blob/main/src/sqlite
+    commit 9be4674d1ddf8c469e6461a27a337eeb65f76c2e, MIT, Copyright (c) 2024 Anthropic, PBC
+  Sentry: https://github.com/modelcontextprotocol/servers-archived/tree/main/src/sentry
+    commit 9be4674d1ddf8c469e6461a27a337eeb65f76c2e, MIT, Copyright (c) 2024 Anthropic, PBC
+  Sequential Thinking: https://github.com/modelcontextprotocol/servers/tree/main/src/sequentialthinking
+    commit b502fd9fc711de7285977396db3b8a732d1c9f64, MIT AND Apache-2.0, Copyright (c) 2024-2025 Model Context Protocol a Series of LF Projects, LLC.
+  Slack: https://github.com/modelcontextprotocol/servers-archived/tree/main/src/slack
+    commit 9be4674d1ddf8c469e6461a27a337eeb65f76c2e, MIT, Copyright (c) 2024 Anthropic, PBC
+  Tavily: https://github.com/tavily-ai/tavily-mcp
+    commit a65282ee41f1101f8a2b1a3d7548e151326c7106, MIT, Copyright (c) 2024 Alpha AI Technologies Inc.
+  gNucleus Text to CAD: https://github.com/gNucleus/text-to-cad-mcp
+    commit 1c739b7e78415497e091ede070b2303e084b6910, MIT, Copyright (c) 2025 gNucleus AI
+  mcp-simple-arxiv: https://github.com/andybrandt/mcp-simple-arxiv
+    commit 4e201a71fcf7cee8072af679a88f74bd0e3abb9f, MIT, Copyright (c) 2024 Andy Brandt
+  wechat: https://github.com/interiv/mcp-server-wechat
+    commit d4a05bd2208449423198e66d7edd3d298668b306, MIT, Copyright (c) 2025 interiv
+
+Excluded (no permissive license file): AdFin, KeywordsPeopleUse, Prisma

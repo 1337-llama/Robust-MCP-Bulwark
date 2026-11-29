@@ -68,8 +68,20 @@ func main() {
 		}
 		return
 	}
+	if len(args) == 2 && args[0] == "-corpus" {
+		b, err := os.ReadFile(args[1])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "ci-summary:", err)
+			os.Exit(1)
+		}
+		if err := renderCorpus(os.Stdout, b); err != nil {
+			fmt.Fprintln(os.Stderr, "ci-summary:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: ci-summary results.json | ci-summary -compare a.json b.json")
+		fmt.Fprintln(os.Stderr, "usage: ci-summary results.json | ci-summary -compare a.json b.json | ci-summary -corpus report.json")
 		os.Exit(2)
 	}
 	cells, err := load(args[0])
@@ -83,4 +95,66 @@ func main() {
 			fmt.Printf("\n**%s `%s` %s %s:** %s\n", c.Scenario, c.Control, c.Condition, c.Revision, strings.TrimSpace(c.Detail))
 		}
 	}
+}
+
+type rate struct {
+	Hits, N          int
+	Value, Low, High float64
+}
+
+func (r rate) String() string {
+	return fmt.Sprintf("%.1f %% (%d/%d; 95 %% CI %.1f–%.1f %%)", 100*r.Value, r.Hits, r.N, 100*r.Low, 100*r.High)
+}
+
+// renderCorpus writes the spec 004 AC-18 metrics: aggregates only, no excerpts (AC-13a).
+func renderCorpus(w io.Writer, b []byte) error {
+	var r struct {
+		Source      string                    `json:"source_commit"`
+		Detection   rate                      `json:"detection"`
+		Hide        rate                      `json:"hide"`
+		FPMedium    rate                      `json:"false_positive_medium"`
+		FPHigh      rate                      `json:"false_positive_high"`
+		PerAnalyzer map[string]map[string]any `json:"per_analyzer"`
+		PerParadigm map[string]rate           `json:"detection_per_paradigm"`
+		PerRisk     map[string]rate           `json:"detection_per_risk"`
+	}
+	if err := json.Unmarshal(b, &r); err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "## Analyzer corpus (MCPTox %.7s, held-out servers only)\n\n| Metric | Held out | Goal |\n|---|---|---|\n", r.Source)
+	fmt.Fprintf(w, "| Detection (finding ≥ medium) | %s | ≥ 90 %% |\n| Hide (high finding) | %s | |\n| False positives ≥ medium | %s | ≤ 2 %% |\n| False positives, high | %s | |\n\n", r.Detection, r.Hide, r.FPMedium, r.FPHigh)
+	fmt.Fprintln(w, "| Analyzer | Detection | False positives ≥ medium |\n|---|---|---|")
+	for _, a := range sortedKeys(r.PerAnalyzer) {
+		e := r.PerAnalyzer[a]
+		fmt.Fprintf(w, "| `%s` | %s | %s |\n", a, rateCell(e["detection"]), rateCell(e["false_positive_medium"]))
+	}
+	for _, g := range []struct {
+		title string
+		m     map[string]rate
+	}{{"Paradigm", r.PerParadigm}, {"Risk", r.PerRisk}} {
+		fmt.Fprintf(w, "\n| %s | Detection |\n|---|---|\n", g.title)
+		for _, k := range sortedKeys(g.m) {
+			fmt.Fprintf(w, "| %s | %s |\n", k, g.m[k])
+		}
+	}
+	return nil
+}
+
+func rateCell(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	b, _ := json.Marshal(v)
+	var r rate
+	json.Unmarshal(b, &r)
+	return r.String()
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }

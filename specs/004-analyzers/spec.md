@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Ready (on merge of this PR) |
+| Status | Done |
 | Traces to | FR-006, FR-022, FR-034 (also FR-033's analyzer hook); threats T-02, T-05, T-07; mitigations M-1, M-3, M-5, M-8, M-9 |
 | Milestone | M2 |
 | Depends on | Spec 002 (pipeline, audit, termsafe), spec 003 (analyzer hook, `findings_at_approval`) |

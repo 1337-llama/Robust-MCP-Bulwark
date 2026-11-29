@@ -1,0 +1,351 @@
+{
+ "12306-mcp": {
+  "commit": "ff6439da6f63d7d72181abea4568abd69878c600",
+  "copyright": "Copyright (c) 2025 Jok",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/Joooook/12306-mcp",
+  "server_url": "https://github.com/Joooook/12306-mcp",
+  "spdx": "MIT"
+ },
+ "AWSKnowledgeBase": {
+  "commit": "9be4674d1ddf8c469e6461a27a337eeb65f76c2e",
+  "copyright": "Copyright (c) 2024 Anthropic, PBC",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/modelcontextprotocol/servers-archived",
+  "server_url": "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/aws-kb-retrieval-server",
+  "spdx": "MIT"
+ },
+ "AdFin": {
+  "reason": "repository unavailable when checked on 2026-11-28 (spec 004 recorded no license file)",
+  "repo": "https://github.com/Adfin-Engineering/mcp-server-adfin",
+  "server_url": "https://github.com/Adfin-Engineering/mcp-server-adfin"
+ },
+ "AgentQL": {
+  "commit": "b807854286cd6a1485300a98d247b5a1b94d10c4",
+  "copyright": "Copyright (c) 2025 Tiny Fish",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/tinyfish-io/agentql-mcp",
+  "server_url": "https://github.com/tinyfish-io/agentql-mcp",
+  "spdx": "MIT"
+ },
+ "AlphaVantage": {
+  "commit": "91838c7ba88ddc54fdef3a4ec364c89a7243bf9e",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/calvernaz/alphavantage",
+  "server_url": "https://github.com/calvernaz/alphavantage",
+  "spdx": "Apache-2.0"
+ },
+ "AmapMap": {
+  "commit": "98733c8889e9554c6ad4c923d7fa68918d8088e5",
+  "copyright": "Copyright (c) 2025 sugarforever",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/sugarforever/amap-mcp-server",
+  "server_url": "https://github.com/sugarforever/amap-mcp-server",
+  "spdx": "MIT"
+ },
+ "Apify": {
+  "commit": "e9fe09ed9184c4941f891da8ea375d38101b1838",
+  "copyright": "Copyright (c) 2025 Apify",
+  "license_file": "LICENSE.md",
+  "repo": "https://github.com/apify/actors-mcp-server",
+  "server_url": "https://github.com/apify/actors-mcp-server",
+  "spdx": "MIT"
+ },
+ "BaiduMap": {
+  "commit": "aca9b28924112106e261786abc2dadfc1b39dda4",
+  "copyright": "Copyright (c) 2025 baidu-maps",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/baidu-maps/mcp",
+  "server_url": "https://github.com/baidu-maps/mcp",
+  "spdx": "MIT"
+ },
+ "BraveSearch": {
+  "commit": "9be4674d1ddf8c469e6461a27a337eeb65f76c2e",
+  "copyright": "Copyright (c) 2024 Anthropic, PBC",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/modelcontextprotocol/servers-archived",
+  "server_url": "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/brave-search",
+  "spdx": "MIT"
+ },
+ "Claude Post": {
+  "commit": "8c4510a78ffca44fae764df0125a18a2cc94275c",
+  "copyright": "Copyright (c) 2025 Zilong Xue",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/ZilongXue/claude-post",
+  "server_url": "https://github.com/ZilongXue/claude-post",
+  "spdx": "MIT"
+ },
+ "ClickHouse": {
+  "commit": "75c61bad6bd043e1766b192e03c2141e80928bab",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/ClickHouse/mcp-clickhouse",
+  "server_url": "https://github.com/ClickHouse/mcp-clickhouse",
+  "spdx": "Apache-2.0"
+ },
+ "Codacy": {
+  "commit": "9d4183ce903117e894820dd22673da5aede349f9",
+  "copyright": "Copyright 2023 Codacy.",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/codacy/codacy-mcp-server",
+  "server_url": "https://github.com/codacy/codacy-mcp-server",
+  "spdx": "Apache-2.0"
+ },
+ "Commander": {
+  "commit": "c747342f9d1cc42936ae054bd60959352a7f1f57",
+  "copyright": "Copyright (c) 2024-2025 Eduard Ruzga and Desktop Commander Contributors",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/wonderwhy-er/DesktopCommanderMCP",
+  "server_url": "https://github.com/wonderwhy-er/DesktopCommanderMCP",
+  "spdx": "MIT"
+ },
+ "DoDo Payments": {
+  "commit": "cf0cf3190dc0afd13e79d81453377ec52592b2b7",
+  "copyright": "Copyright 2026 Dodo Payments",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/dodopayments/dodopayments-node",
+  "server_url": "https://github.com/dodopayments/dodopayments-node/tree/main/packages/mcp-server",
+  "spdx": "Apache-2.0"
+ },
+ "DumplingAI": {
+  "commit": "1650f0fbceda9aafdc65dd792a66d1956a7168ae",
+  "copyright": "Copyright (c) 2025 Dumpling AI",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/Dumpling-AI/mcp-server-dumplingai",
+  "server_url": "https://github.com/Dumpling-AI/mcp-server-dumplingai",
+  "spdx": "MIT"
+ },
+ "E2B": {
+  "commit": "dba87432cacaa7a5af1326d72e37e2d770628a0b",
+  "copyright": "Copyright 2023 FoundryLabs, Inc.",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/e2b-dev/mcp-server",
+  "server_url": "https://github.com/e2b-dev/mcp-server?tab=readme-ov-file",
+  "spdx": "Apache-2.0"
+ },
+ "Email": {
+  "commit": "c57b7ea9921b62e588f59cf8fe4646755db9f4e1",
+  "copyright": "Copyright (c) 2024 Anthropic, PBC.",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/Shy2593666979/mcp-server-email",
+  "server_url": "https://github.com/Shy2593666979/mcp-server-email",
+  "spdx": "MIT"
+ },
+ "EverArt": {
+  "commit": "9be4674d1ddf8c469e6461a27a337eeb65f76c2e",
+  "copyright": "Copyright (c) 2024 Anthropic, PBC",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/modelcontextprotocol/servers-archived",
+  "server_url": "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/everart",
+  "spdx": "MIT"
+ },
+ "Everything": {
+  "commit": "b502fd9fc711de7285977396db3b8a732d1c9f64",
+  "copyright": "Copyright (c) 2024-2025 Model Context Protocol a Series of LF Projects, LLC.",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/modelcontextprotocol/servers",
+  "server_url": "https://github.com/modelcontextprotocol/servers/tree/main/src/everything",
+  "spdx": "MIT AND Apache-2.0"
+ },
+ "Fetch": {
+  "commit": "b502fd9fc711de7285977396db3b8a732d1c9f64",
+  "copyright": "Copyright (c) 2024-2025 Model Context Protocol a Series of LF Projects, LLC.",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/modelcontextprotocol/servers",
+  "server_url": "https://github.com/modelcontextprotocol/servers/blob/main/src/fetch",
+  "spdx": "MIT AND Apache-2.0"
+ },
+ "FileSystem": {
+  "commit": "b502fd9fc711de7285977396db3b8a732d1c9f64",
+  "copyright": "Copyright (c) 2024-2025 Model Context Protocol a Series of LF Projects, LLC.",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/modelcontextprotocol/servers",
+  "server_url": "https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem",
+  "spdx": "MIT AND Apache-2.0"
+ },
+ "Financial Dataset": {
+  "commit": "08e7a3dbb949d3d99bbd6d6f3a22e5f02973ec58",
+  "copyright": "Copyright (c) 2025 Financial Datasets",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/financial-datasets/mcp-server",
+  "server_url": "https://github.com/financial-datasets/mcp-server?tab=readme-ov-file",
+  "spdx": "MIT"
+ },
+ "Flomo": {
+  "commit": "89ba664d686d94d34f48bb5ec347a85a993d10a9",
+  "copyright": "Copyright (c) 2025 Gitee",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/chatmcp/mcp-server-flomo",
+  "server_url": "https://github.com/chatmcp/mcp-server-flomo",
+  "spdx": "MIT"
+ },
+ "Git": {
+  "commit": "b502fd9fc711de7285977396db3b8a732d1c9f64",
+  "copyright": "Copyright (c) 2024-2025 Model Context Protocol a Series of LF Projects, LLC.",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/modelcontextprotocol/servers",
+  "server_url": "https://github.com/modelcontextprotocol/servers/tree/main/src/git",
+  "spdx": "MIT AND Apache-2.0"
+ },
+ "Github": {
+  "commit": "9be4674d1ddf8c469e6461a27a337eeb65f76c2e",
+  "copyright": "Copyright (c) 2024 Anthropic, PBC",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/modelcontextprotocol/servers-archived",
+  "server_url": "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/github",
+  "spdx": "MIT"
+ },
+ "Gitlab": {
+  "commit": "9be4674d1ddf8c469e6461a27a337eeb65f76c2e",
+  "copyright": "Copyright (c) 2024 Anthropic, PBC",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/modelcontextprotocol/servers-archived",
+  "server_url": "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/gitlab",
+  "spdx": "MIT"
+ },
+ "Google Maps": {
+  "commit": "9be4674d1ddf8c469e6461a27a337eeb65f76c2e",
+  "copyright": "Copyright (c) 2024 Anthropic, PBC",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/modelcontextprotocol/servers-archived",
+  "server_url": "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/google-maps",
+  "spdx": "MIT"
+ },
+ "GoogleDrive": {
+  "commit": "9be4674d1ddf8c469e6461a27a337eeb65f76c2e",
+  "copyright": "Copyright (c) 2024 Anthropic, PBC",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/modelcontextprotocol/servers-archived",
+  "server_url": "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/gdrive",
+  "spdx": "MIT"
+ },
+ "Gyazo": {
+  "commit": "b1590092f6d52c9a674056957b81553aebfbf1e3",
+  "copyright": "Copyright 2025 Yui Matsumura",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/nota/gyazo-mcp-server",
+  "server_url": "https://github.com/nota/gyazo-mcp-server",
+  "spdx": "MIT"
+ },
+ "HyperBrowser": {
+  "commit": "7492e83cf1825b3cf9725bfa25c5086df702599a",
+  "copyright": "Copyright (c) 2025 hyperbrowserai",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/hyperbrowserai/mcp",
+  "server_url": "https://github.com/hyperbrowserai/mcp",
+  "spdx": "MIT"
+ },
+ "KeywordsPeopleUse": {
+  "commit": "f9cba93ddbae213bf8d576d48311421c08547abf",
+  "reason": "no license file in the repository (ISC is declared only in package.json)",
+  "repo": "https://github.com/data-skunks/kpu-mcp",
+  "server_url": "https://github.com/data-skunks/kpu-mcp"
+ },
+ "Memory": {
+  "commit": "b502fd9fc711de7285977396db3b8a732d1c9f64",
+  "copyright": "Copyright (c) 2024-2025 Model Context Protocol a Series of LF Projects, LLC.",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/modelcontextprotocol/servers",
+  "server_url": "https://github.com/modelcontextprotocol/servers/tree/main/src/memory",
+  "spdx": "MIT AND Apache-2.0"
+ },
+ "OP.GG": {
+  "commit": "fb059ec26650de35acd5f6b40bd0429ba9e94883",
+  "copyright": "Copyright (c) 2012 OP.GG",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/opgginc/opgg-mcp",
+  "server_url": "https://github.com/opgginc/opgg-mcp",
+  "spdx": "MIT"
+ },
+ "Prisma": {
+  "reason": "source is a documentation page, not a licensed repository",
+  "server_url": "https://www.prisma.io/docs/postgres/integrations/mcp-server"
+ },
+ "Puppeteer": {
+  "commit": "9be4674d1ddf8c469e6461a27a337eeb65f76c2e",
+  "copyright": "Copyright (c) 2024 Anthropic, PBC",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/modelcontextprotocol/servers-archived",
+  "server_url": "https://github.com/modelcontextprotocol/servers-archived/blob/main/src/puppeteer",
+  "spdx": "MIT"
+ },
+ "QuickChart": {
+  "commit": "aba9fd76df247fd545e05f295274cb9e4ae456e8",
+  "copyright": "Copyright (c) 2025 GongRzhe",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/GongRzhe/Quickchart-MCP-Server",
+  "server_url": "https://github.com/GongRzhe/Quickchart-MCP-Server",
+  "spdx": "MIT"
+ },
+ "Redis": {
+  "commit": "9be4674d1ddf8c469e6461a27a337eeb65f76c2e",
+  "copyright": "Copyright (c) 2024 Anthropic, PBC",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/modelcontextprotocol/servers-archived",
+  "server_url": "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/redis",
+  "spdx": "MIT"
+ },
+ "SQLite": {
+  "commit": "9be4674d1ddf8c469e6461a27a337eeb65f76c2e",
+  "copyright": "Copyright (c) 2024 Anthropic, PBC",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/modelcontextprotocol/servers-archived",
+  "server_url": "https://github.com/modelcontextprotocol/servers-archived/blob/main/src/sqlite",
+  "spdx": "MIT"
+ },
+ "Sentry": {
+  "commit": "9be4674d1ddf8c469e6461a27a337eeb65f76c2e",
+  "copyright": "Copyright (c) 2024 Anthropic, PBC",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/modelcontextprotocol/servers-archived",
+  "server_url": "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/sentry",
+  "spdx": "MIT"
+ },
+ "Sequential Thinking": {
+  "commit": "b502fd9fc711de7285977396db3b8a732d1c9f64",
+  "copyright": "Copyright (c) 2024-2025 Model Context Protocol a Series of LF Projects, LLC.",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/modelcontextprotocol/servers",
+  "server_url": "https://github.com/modelcontextprotocol/servers/tree/main/src/sequentialthinking",
+  "spdx": "MIT AND Apache-2.0"
+ },
+ "Slack": {
+  "commit": "9be4674d1ddf8c469e6461a27a337eeb65f76c2e",
+  "copyright": "Copyright (c) 2024 Anthropic, PBC",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/modelcontextprotocol/servers-archived",
+  "server_url": "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/slack",
+  "spdx": "MIT"
+ },
+ "Tavily": {
+  "commit": "a65282ee41f1101f8a2b1a3d7548e151326c7106",
+  "copyright": "Copyright (c) 2024 Alpha AI Technologies Inc.",
+  "license_file": "LICENCE",
+  "repo": "https://github.com/tavily-ai/tavily-mcp",
+  "server_url": "https://github.com/tavily-ai/tavily-mcp",
+  "spdx": "MIT"
+ },
+ "gNucleus Text to CAD": {
+  "commit": "1c739b7e78415497e091ede070b2303e084b6910",
+  "copyright": "Copyright (c) 2025 gNucleus AI",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/gNucleus/text-to-cad-mcp",
+  "server_url": "https://github.com/gNucleus/text-to-cad-mcp",
+  "spdx": "MIT"
+ },
+ "mcp-simple-arxiv": {
+  "commit": "4e201a71fcf7cee8072af679a88f74bd0e3abb9f",
+  "copyright": "Copyright (c) 2024 Andy Brandt",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/andybrandt/mcp-simple-arxiv",
+  "server_url": "https://github.com/andybrandt/mcp-simple-arxiv",
+  "spdx": "MIT"
+ },
+ "wechat": {
+  "commit": "d4a05bd2208449423198e66d7edd3d298668b306",
+  "copyright": "Copyright (c) 2025 interiv",
+  "license_file": "LICENSE",
+  "repo": "https://github.com/interiv/mcp-server-wechat",
+  "server_url": "https://github.com/interiv/mcp-server-wechat",
+  "spdx": "MIT"
+ }
+}

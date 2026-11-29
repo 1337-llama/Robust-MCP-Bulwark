@@ -1,0 +1,8 @@
+# gitleaks configuration (spec 004 AC-16b, spec 007 AC-2): the default rules,
+# plus exactly one allowlisted pattern, the suite's obviously fake AWS-shaped canaries.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "MCP Bulwark lab canaries (fictional, spec 001 AC-31)"
+regexes = ['''AKIAEXAMPLECANARYL[A-H]Z''']

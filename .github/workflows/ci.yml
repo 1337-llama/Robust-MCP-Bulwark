@@ -39,6 +39,38 @@ jobs:
         env:
           BASE: ${{ github.base_ref }}
         run: git diff --name-only "origin/$BASE...HEAD" > "$RUNNER_TEMP/changed.txt" && go run ./tools/meta frozen "$RUNNER_TEMP/changed.txt"
+      - name: A baseline change states its reason (spec 004 AC-19)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.base_ref }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          { printf '%s\n' "$BODY"; git log --format=%B "origin/$BASE..HEAD"; } > "$RUNNER_TEMP/messages.txt"
+          go run ./tools/meta baseline "$RUNNER_TEMP/changed.txt" "$RUNNER_TEMP/messages.txt"
+  corpus:
+    # Network is needed here only, to fetch the pinned MCPTox files (spec 004 AC-13a).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: testdata/corpora/.cache/download
+          key: mcptox-${{ hashFiles('testdata/corpora/mcptox/source.json') }}
+      - name: Download MCPTox at the pinned commit
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: go run ./tools/corpus download
+      - name: Convert (verifies download and output SHA-256)
+        run: go run ./tools/corpus mcptox -src testdata/corpora/.cache/download
+      - name: Held-out metrics and the ratchet (spec 004 AC-18, AC-19)
+        run: BULWARK_CORPUS=1 go test -count=1 -run 'TestCorpus' ./internal/analyzers
+      - name: Job summary (aggregates only)
+        if: always()
+        run: '[ ! -f testdata/corpora/.cache/report.json ] || go run ./tools/ci-summary -corpus testdata/corpora/.cache/report.json >> "$GITHUB_STEP_SUMMARY"'
   fuzz:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

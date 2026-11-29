@@ -20,3 +20,6 @@ logs/
 .env
 .env.*
 testdata/corpora/.cache/
+
+# Corpus cache (spec 004 AC-13a: third-party text is never committed)
+/testdata/corpora/.cache/
