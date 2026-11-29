@@ -3,7 +3,11 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"math"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,41 +24,81 @@ type Pins struct {
 	CommandDigest string
 	Now           func() time.Time
 	Event         func(detail map[string]any) // writes a pin_event audit record
+	// High returns the high-severity analyzer findings for a tool or the
+	// metadata result (AC-14; the analyzers arrive in spec 004). nil: none.
+	High func(v *jsonrpc.Value) []registry.Finding
+	// Re-check settings (AC-15b, AC-16a, AC-17). MaxAge and MinAge both 0 re-check before every call.
+	MaxAge, MinAge, Timeout time.Duration
 
-	mu      sync.Mutex
-	exclude map[string][]string // last exclude_fields seen per tool (AC-3)
-	visible map[string]bool     // tool name -> callable, from the latest listing
-	seen    []string            // names in the current (possibly paginated) listing
-	fresh   bool                // a tools/list request without a cursor started a new listing
+	mu       sync.Mutex
+	mode     string
+	revision string
+	listen   *jsonrpc.Value            // id of the open subscriptions/listen stream with toolsListChanged (2026-07-28)
+	tools    map[string]*jsonrpc.Value // the latest listing's definitions, for re-deciding on a store change (AC-14a)
+	gw       Gateway                   // set by Attach; nil disables gateway-originated requests
+	view     view
+	discover bool                // Bulwark's own server/discover has been sent or was not needed (AC-15)
+	exclude  map[string][]string // last exclude_fields seen per tool (AC-3)
+	hidden   map[string]string   // tool name -> "" if callable, else the control that hid it (latest listing)
+	seen     map[string]bool     // names in the current (possibly paginated) listing
+	dup      map[string]bool     // names seen more than once in it
+	fresh    bool                // a tools/list request without a cursor started a new listing
 }
 
 func (*Pins) Name() string { return "pins" }
 
 func (p *Pins) Match(m *jsonrpc.Message, d Direction, s *Session) bool {
 	switch {
+	case d == ServerToClient && m.Kind == jsonrpc.Response && s.Method == "subscriptions/listen":
+		return true // the stream closed
 	case d == ServerToClient && m.Kind == jsonrpc.Response && m.Root.Get("result") != nil:
 		return s.Method == "tools/list" || s.Method == "server/discover" || s.Method == "initialize"
 	case d == ClientToServer && m.Kind == jsonrpc.Request:
-		return m.Method == "tools/call" || m.Method == "tools/list"
+		return true // tools/call, tools/list, subscriptions/listen, and the first modern request (AC-15)
 	}
 	return false
 }
 
-func (p *Pins) Handle(_ context.Context, m *jsonrpc.Message, d Direction, s *Session) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
+func (p *Pins) Handle(ctx context.Context, m *jsonrpc.Message, d Direction, s *Session) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
+	var pre []Finding
+	var preControls []string
+	if d == ClientToServer {
+		pre, preControls = p.ownDiscover(ctx, m, s)
+	}
+	p.mu.Lock()
+	p.mode, p.revision = s.Mode, s.Revision
+	switch {
+	case d == ClientToServer && m.Method == "subscriptions/listen":
+		if v := m.Root.Get("params").Get("notifications").Get("toolsListChanged"); v != nil && v.Kind == jsonrpc.Bool && v.Bool {
+			p.listen = m.ID
+		}
+	case d == ServerToClient && s.Method == "subscriptions/listen":
+		if p.listen != nil && string(jsonrpc.Serialize(p.listen)) == string(jsonrpc.Serialize(m.ID)) {
+			p.listen = nil
+		}
+	}
+	p.mu.Unlock()
+	if m.Method == "subscriptions/listen" || s.Method == "subscriptions/listen" {
+		return Forward, m, pre, preControls, nil
+	}
 	if d == ClientToServer && m.Method == "tools/list" {
 		if m.Root.Get("params").Get("cursor") == nil {
 			p.mu.Lock()
 			p.fresh = true
 			p.mu.Unlock()
 		}
-		return Forward, m, nil, nil, nil
+		return Forward, m, pre, preControls, nil
+	}
+	if d == ClientToServer && m.Method == "tools/call" {
+		v, r, f, c, err := p.call(ctx, m, s)
+		return v, r, append(pre, f...), dedupe(append(preControls, c...)), err
 	}
 	if d == ClientToServer {
-		return p.call(m, s)
+		return Forward, m, pre, preControls, nil
 	}
 	f, err := p.Store.Load()
 	if err != nil {
-		return Block, nil, nil, nil, err // fail closed on an unreadable store
+		return storeError(m, s, nil, nil, err)
 	}
 	commandChanged := f.CommandDigest != "" && f.CommandDigest != p.CommandDigest
 	switch {
@@ -65,10 +109,26 @@ func (p *Pins) Handle(_ context.Context, m *jsonrpc.Message, d Direction, s *Ses
 	}
 }
 
+func (p *Pins) high(v *jsonrpc.Value) []registry.Finding {
+	if p.High == nil {
+		return nil
+	}
+	return p.High(v)
+}
+
 func (p *Pins) event(detail map[string]any) {
 	if p.Event != nil {
 		p.Event(detail)
 	}
+}
+
+// storeError fails closed in enforce; warn and learn forward and record it, so
+// a damaged store never breaks a session that was promised transparency.
+func storeError(m *jsonrpc.Message, s *Session, findings []Finding, controls []string, err error) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
+	if s.Mode == "enforce" {
+		return Block, nil, findings, controls, err
+	}
+	return Forward, m, append(findings, Finding{Analyzer: "pin", Rule: "pin.store_error", Severity: "high", Location: err.Error()}), controls, nil
 }
 
 func finding(rule, severity string) Finding {
@@ -79,22 +139,41 @@ func finding(rule, severity string) Finding {
 func (p *Pins) list(m *jsonrpc.Message, s *Session, f *registry.File, commandChanged bool) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
 	result := m.Root.Get("result")
 	tools := result.Get("tools")
-	if tools == nil || tools.Kind != jsonrpc.Array {
-		return Forward, m, nil, nil, nil
+	if tools == nil || tools.Kind != jsonrpc.Array { // a lenient client might still read tools out of it
+		fs := []Finding{finding("pin.malformed_listing", "medium")}
+		if s.Mode == "enforce" {
+			if result == nil || result.Kind != jsonrpc.Object {
+				return Block, nil, fs, []string{"pin:unapproved"}, nil
+			}
+			fixed := replace(m, []string{"result"}, setMember(result, "tools", &jsonrpc.Value{Kind: jsonrpc.Array}))
+			return Modify, fixed, fs, []string{"pin:unapproved"}, nil
+		}
+		return Forward, m, fs, nil, nil
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.visible == nil || p.fresh { // the first page of a new listing
-		p.visible, p.seen, p.fresh = map[string]bool{}, nil, false
+	if p.hidden == nil || p.fresh { // the first page of a new listing
+		p.hidden, p.tools, p.seen, p.dup, p.fresh = map[string]string{}, map[string]*jsonrpc.Value{}, map[string]bool{}, map[string]bool{}, false
+		p.view.listingTTL = 0
 	}
-	var names []string
-	for _, t := range tools.Elems {
+	hint := normalizeTTL(result.Get("ttlMs"))
+	if hint > 0 && (p.view.listingTTL == 0 || hint < p.view.listingTTL) {
+		p.view.listingTTL = hint // AC-16: the smallest valid value across pages
+	}
+	p.view.at, p.view.ttl, p.view.event = p.Now(), p.view.listingTTL, false
+	if s.Detail == nil {
+		s.Detail = map[string]any{}
+	}
+	s.Detail["ttlMs"], s.Detail["cacheScope"], s.Detail["ttl_hint_ms"] = raw(result.Get("ttlMs")), raw(result.Get("cacheScope")), hint // AC-18
+	for _, t := range tools.Elems {                                                                                                    // AC-1a, within and across pages
 		if n := t.Get("name"); n != nil && n.Kind == jsonrpc.String {
-			names = append(names, n.Str)
+			if p.seen[n.Str] {
+				p.dup[n.Str] = true
+			}
+			p.seen[n.Str] = true
 		}
 	}
-	p.seen = append(p.seen, names...)
-	dup := registry.Duplicates(p.seen)
+	dup := p.dup
 	var findings []Finding
 	var controls []string
 	var kept []*jsonrpc.Value
@@ -118,12 +197,12 @@ func (p *Pins) list(m *jsonrpc.Message, s *Session, f *registry.File, commandCha
 			p.exclude[name] = slices.Clone(exclude)
 		}
 		fp := registry.Tool(t, exclude)
-		dec := registry.Decide(s.Mode, registry.Item{Pin: pin, Fingerprint: fp, Duplicate: dup[name], CommandChanged: commandChanged})
+		dec := registry.Decide(s.Mode, registry.Item{Pin: pin, Fingerprint: fp, Duplicate: dup[name], CommandChanged: commandChanged, High: p.high(t)})
 		for _, r := range dec.Findings {
 			findings = append(findings, Finding{Analyzer: "pin", Rule: r, Severity: "medium", Location: "/tools/" + name})
 		}
 		controls = append(controls, dec.Controls...)
-		if dec.Pin {
+		if dec.Pin && name != "" { // a nameless tool is never pinned (and stays hidden in enforce)
 			snap := json.RawMessage(jsonrpc.Serialize(t))
 			approvals = append(approvals, func(f *registry.File) { registry.Approve(f, name, fp, snap, nil, p.Now()) })
 			events = append(events, map[string]any{"tool": name, "change": "approved", "fingerprint": fp})
@@ -131,10 +210,16 @@ func (p *Pins) list(m *jsonrpc.Message, s *Session, f *registry.File, commandCha
 		if dec.Visible {
 			kept = append(kept, t)
 		}
-		p.visible[name] = dec.Visible && !dup[name]
+		p.hidden[name], p.tools[name] = "", t
+		if !dec.Visible {
+			p.hidden[name] = "pin:unapproved"
+			if len(dec.Controls) > 0 {
+				p.hidden[name] = dec.Controls[0]
+			}
+		}
 	}
-	for n := range dup { // a duplicate hides every copy, including ones on earlier pages
-		p.visible[n] = false
+	for n := range dup { // later copies are hidden, and calls to the name are refused (AC-1a)
+		p.hidden[n] = "pin:duplicate_name"
 	}
 	if len(approvals) > 0 {
 		if err := p.Store.Update(func(f *registry.File) error {
@@ -144,7 +229,7 @@ func (p *Pins) list(m *jsonrpc.Message, s *Session, f *registry.File, commandCha
 			}
 			return nil
 		}); err != nil {
-			return Block, nil, findings, controls, err
+			return storeError(m, s, findings, dedupe(controls), err)
 		}
 		for _, e := range events {
 			p.event(e)
@@ -158,7 +243,8 @@ func (p *Pins) list(m *jsonrpc.Message, s *Session, f *registry.File, commandCha
 
 // call blocks a tools/call to a tool that the latest listing did not make
 // callable (AC-12): hidden, unapproved, changed, rejected, duplicated or unknown.
-func (p *Pins) call(m *jsonrpc.Message, s *Session) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
+// A stale view is re-checked first (AC-17, AC-17a).
+func (p *Pins) call(ctx context.Context, m *jsonrpc.Message, s *Session) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
 	if s.Mode != "enforce" {
 		return Forward, m, nil, nil, nil
 	}
@@ -166,21 +252,227 @@ func (p *Pins) call(m *jsonrpc.Message, s *Session) (Verdict, *jsonrpc.Message, 
 	if n := m.Root.Get("params").Get("name"); n != nil && n.Kind == jsonrpc.String {
 		name = n.Str
 	}
+	block := func(rule, control string) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
+		reply, err := jsonrpc.Parse(jsonrpc.ErrorResponse(m.ID, -32602, "Unknown tool: "+name, nil), 8)
+		return Block, reply, []Finding{finding(rule, "medium")}, []string{control}, err
+	}
 	p.mu.Lock()
-	ok := p.visible[name]
+	stale, allowed := p.view.check(p.Now(), p.MaxAge, p.MinAge)
+	gw := p.gw
 	p.mu.Unlock()
-	if ok {
+	if stale {
+		if !allowed {
+			return block("pin.recheck_pending", "pin:recheck_pending")
+		}
+		if gw == nil {
+			return block("pin.recheck_failed", "pin:recheck_failed") // no way to re-check: fail closed
+		}
+		if err := p.recheck(ctx, gw, m, s); err != nil {
+			p.mu.Lock() // stale again, possibly half-applied: retry on the event tier (1 s), not after min_age
+			p.view.event, p.view.lastEvent = true, p.Now()
+			p.mu.Unlock()
+			return block("pin.recheck_failed", "pin:recheck_failed")
+		}
+	}
+	p.mu.Lock()
+	control, listed := p.hidden[name]
+	p.mu.Unlock()
+	if listed && control == "" {
 		return Forward, m, nil, nil, nil
 	}
-	reply, err := jsonrpc.Parse(jsonrpc.ErrorResponse(m.ID, -32602, "Unknown tool: "+name, nil), 8)
-	return Block, reply, []Finding{finding("pin.hidden_call", "medium")}, []string{"pin:unapproved"}, err
+	if !listed {
+		return block("pin.hidden_call", "pin:unapproved") // unknown to the latest listing
+	}
+	rule := "pin.hidden_call"
+	if strings.HasPrefix(control, "pin:") {
+		rule = "pin." + strings.TrimPrefix(control, "pin:")
+	}
+	return block(rule, control)
+}
+
+// recheck fetches the whole tools/list itself (AC-15a–c) and applies it to the view.
+func (p *Pins) recheck(ctx context.Context, gw Gateway, trigger *jsonrpc.Message, s *Session) error {
+	ctx, cancel := context.WithTimeout(ctx, p.timeout()) // one deadline for the whole re-check (AC-15b)
+	defer cancel()
+	var pages []*jsonrpc.Message // fetched and checked in full before any is applied
+	cursor, total := (*jsonrpc.Value)(nil), 0
+	for {
+		if len(pages) == 100 {
+			return errors.New("re-check: more than 100 pages")
+		}
+		var members []jsonrpc.Member
+		if cursor != nil {
+			members = append(members, jsonrpc.Member{Name: "cursor", Value: cursor})
+		}
+		if meta := ownMeta(trigger, s); meta != nil {
+			members = append(members, jsonrpc.Member{Name: "_meta", Value: meta})
+		}
+		resp, err := p.request(ctx, gw, "tools/list", &jsonrpc.Value{Kind: jsonrpc.Object, Members: members})
+		if err != nil {
+			return err
+		}
+		if tools := resp.Root.Get("result").Get("tools"); tools == nil || tools.Kind != jsonrpc.Array {
+			return errors.New("re-check: a page has no tools array")
+		}
+		if total += len(jsonrpc.Serialize(resp.Root)); total > 16<<20 {
+			return errors.New("re-check: more than 16 MiB")
+		}
+		pages = append(pages, resp)
+		if cursor = resp.Root.Get("result").Get("nextCursor"); cursor == nil {
+			break
+		}
+	}
+	f, err := p.Store.Load()
+	if err != nil {
+		return err
+	}
+	commandChanged := f.CommandDigest != "" && f.CommandDigest != p.CommandDigest
+	p.mu.Lock()
+	p.fresh = true
+	p.mu.Unlock()
+	var controls []string
+	for _, resp := range pages {
+		_, _, _, cs, err := p.list(resp, &Session{Mode: s.Mode, Revision: s.Revision, Method: "tools/list"}, f, commandChanged)
+		if err != nil {
+			return err
+		}
+		controls = append(controls, cs...)
+	}
+	p.event(map[string]any{"change": "recheck", "pages": len(pages), "controls": dedupe(controls)}) // an audit trail for the whole listing
+	return nil
+}
+
+func (p *Pins) timeout() time.Duration {
+	if p.Timeout == 0 {
+		return 10 * time.Second
+	}
+	return p.Timeout
+}
+
+// request sends a gateway-originated request; an error response counts as a
+// failure (AC-15b). The caller sets the deadline.
+func (p *Pins) request(ctx context.Context, gw Gateway, method string, params *jsonrpc.Value) (*jsonrpc.Message, error) {
+	resp, err := gw.Request(ctx, method, params)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Root.Get("result") == nil {
+		return nil, errors.New(method + ": error response")
+	}
+	return resp, nil
+}
+
+// ownMeta copies the protocol version and client capabilities from the client
+// request that triggered a gateway-originated request (AC-15a, 2026-07-28).
+func ownMeta(trigger *jsonrpc.Message, s *Session) *jsonrpc.Value {
+	if s.Revision != "2026-07-28" {
+		return nil
+	}
+	meta := trigger.Root.Get("params").Get("_meta")
+	out := &jsonrpc.Value{Kind: jsonrpc.Object}
+	for _, k := range []string{"io.modelcontextprotocol/protocolVersion", "io.modelcontextprotocol/clientCapabilities"} {
+		if v := meta.Get(k); v != nil {
+			out.Members = append(out.Members, jsonrpc.Member{Name: k, Value: v})
+		}
+	}
+	return out
+}
+
+// ownDiscover sends Bulwark's own server/discover before the first modern
+// request that is not one (AC-15), once per process, and applies AC-2, AC-13
+// and AC-14 to the result, which is consumed, never forwarded.
+func (p *Pins) ownDiscover(ctx context.Context, m *jsonrpc.Message, s *Session) ([]Finding, []string) {
+	p.mu.Lock()
+	done, gw := p.discover, p.gw
+	if s.Revision == "2026-07-28" || s.Revision == "2025-11-25" {
+		p.discover = true // decided by the first request with a known revision
+	}
+	p.mu.Unlock()
+	if done || gw == nil || s.Revision != "2026-07-28" || m.Method == "server/discover" {
+		return nil, nil
+	}
+	f, err := p.Store.Load()
+	if err != nil {
+		return []Finding{finding("pin.discover_failed", "medium")}, nil
+	}
+	commandChanged := f.CommandDigest != "" && f.CommandDigest != p.CommandDigest
+	ctx, cancel := context.WithTimeout(ctx, p.timeout())
+	defer cancel()
+	resp, err := p.request(ctx, gw, "server/discover", &jsonrpc.Value{Kind: jsonrpc.Object, Members: []jsonrpc.Member{{Name: "_meta", Value: ownMeta(m, s)}}})
+	if err != nil { // treated as unapproved; the gateway continues (AC-15b)
+		if s.Mode == "warn" || s.Mode == "enforce" {
+			return []Finding{finding("pin.discover_failed", "medium"), {Analyzer: "pin", Rule: "pin.unapproved", Severity: "medium", Location: "/metadata"}}, []string{"pin:unapproved"}
+		}
+		return []Finding{finding("pin.discover_failed", "medium")}, nil
+	}
+	_, _, findings, controls, _ := p.metadata(resp, &Session{Mode: s.Mode, Revision: s.Revision, Method: "server/discover"}, f, commandChanged)
+	return findings, controls
+}
+
+// MarkStale marks the tool view stale on the event tier, for a
+// notifications/tools/list_changed (AC-16a; wired to RateLimit.OnListChanged).
+func (p *Pins) MarkStale() {
+	p.mu.Lock()
+	p.view.event = true
+	p.mu.Unlock()
+}
+
+// view is the gateway's knowledge of the server's tools (AC-16a, AC-17).
+type view struct {
+	at         time.Time // last listing page applied; zero: never
+	ttl        int64     // normalized ttlMs hint of that listing; 0: none
+	listingTTL int64
+	event      bool // a list_changed or store change since
+	lastEvent  time.Time
+	lastAge    time.Time
+}
+
+// check reports whether the view is stale and whether a re-check is allowed
+// now; an allowed re-check is counted against its tier's rate limit.
+func (v *view) check(now time.Time, maxAge, minAge time.Duration) (stale, allowed bool) {
+	threshold := maxAge
+	if v.ttl > 0 {
+		threshold = max(min(time.Duration(v.ttl)*time.Millisecond, maxAge), minAge)
+	}
+	byEvent := v.event || v.at.IsZero()
+	byAge := !byEvent && (now.Sub(v.at) > threshold || (maxAge == 0 && minAge == 0))
+	switch {
+	case byEvent && now.Sub(v.lastEvent) >= time.Second:
+		v.lastEvent = now
+		return true, true
+	case byAge && now.Sub(v.lastAge) >= minAge:
+		v.lastAge = now
+		return true, true
+	}
+	return byEvent || byAge, false
+}
+
+// normalizeTTL returns a ttlMs hint in milliseconds, or 0 for no hint: missing,
+// not a positive integer, not finite, or above 2^31 (AC-16).
+func normalizeTTL(v *jsonrpc.Value) int64 {
+	if v == nil || v.Kind != jsonrpc.Number {
+		return 0
+	}
+	f, err := strconv.ParseFloat(v.Num, 64)
+	if err != nil || math.IsInf(f, 0) || f != math.Trunc(f) || f <= 0 || f > 1<<31 {
+		return 0
+	}
+	return int64(f)
+}
+
+// raw returns a JSON value for an audit detail field, or nil.
+func raw(v *jsonrpc.Value) any {
+	if v == nil {
+		return nil
+	}
+	return json.RawMessage(jsonrpc.Serialize(v))
 }
 
 // metadata handles a server/discover or initialize result (AC-2, AC-13).
 func (p *Pins) metadata(m *jsonrpc.Message, s *Session, f *registry.File, commandChanged bool) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
 	result := m.Root.Get("result")
 	fp := registry.Metadata(result)
-	dec := registry.Decide(s.Mode, registry.Item{Pin: f.Metadata, Fingerprint: fp, CommandChanged: commandChanged})
+	dec := registry.Decide(s.Mode, registry.Item{Pin: f.Metadata, Fingerprint: fp, CommandChanged: commandChanged, High: p.high(result)})
 	var findings []Finding
 	for _, r := range dec.Findings {
 		findings = append(findings, Finding{Analyzer: "pin", Rule: r, Severity: "medium", Location: "/metadata"})
@@ -196,7 +488,7 @@ func (p *Pins) metadata(m *jsonrpc.Message, s *Session, f *registry.File, comman
 			f.Metadata.ApprovedAt = p.Now().UTC().Format(time.RFC3339)
 			return nil
 		}); err != nil {
-			return Block, nil, findings, dec.Controls, err
+			return storeError(m, s, findings, dec.Controls, err)
 		}
 		p.event(map[string]any{"metadata": true, "change": "approved", "fingerprint": fp})
 	}
@@ -252,6 +544,16 @@ func replace(m *jsonrpc.Message, path []string, v *jsonrpc.Value) *jsonrpc.Messa
 	return &cp
 }
 
+// setMember returns a copy of object o with member k set to v.
+func setMember(o *jsonrpc.Value, k string, v *jsonrpc.Value) *jsonrpc.Value {
+	if o.Get(k) != nil {
+		return set(o, []string{k}, v)
+	}
+	cp := *o
+	cp.Members = append(append([]jsonrpc.Member(nil), o.Members...), jsonrpc.Member{Name: k, Value: v})
+	return &cp
+}
+
 func set(o *jsonrpc.Value, path []string, v *jsonrpc.Value) *jsonrpc.Value {
 	if len(path) == 0 {
 		return v
@@ -277,4 +579,73 @@ func dedupe(s []string) []string {
 		}
 	}
 	return out
+}
+
+// Attach gives the interceptor the gateway for its own requests (AC-15, AC-17).
+// Without it, Bulwark sends no discover and no re-check.
+func (p *Pins) Attach(gw Gateway) {
+	p.mu.Lock()
+	p.gw = gw
+	p.mu.Unlock()
+}
+
+// Watch re-reads the pin store whenever its identity changes (checked every
+// interval), and sends notifications/tools/list_changed when an approval makes
+// a hidden tool visible (AC-14a). Under 2026-07-28 it is sent only on an open
+// subscriptions/listen stream, tagged with that stream's id. It returns when ctx ends.
+func (p *Pins) Watch(ctx context.Context, gw Gateway, interval time.Duration) {
+	last, _ := p.Store.Identity()
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		id, _ := p.Store.Identity()
+		if id == last {
+			continue
+		}
+		last = id
+		p.MarkStale() // AC-16a: by event
+		if line := p.revealed(); line != nil {
+			gw.Notify(line)
+		}
+	}
+}
+
+// revealed re-decides the hidden tools of the latest listing against the
+// store and returns the list_changed line to send, or nil.
+func (p *Pins) revealed() []byte {
+	f, err := p.Store.Load()
+	if err != nil {
+		return nil // an unreadable store reveals nothing
+	}
+	commandChanged := f.CommandDigest != "" && f.CommandDigest != p.CommandDigest
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	changed := false
+	for name, t := range p.tools {
+		if c := p.hidden[name]; c == "" || c == "pin:duplicate_name" {
+			continue
+		}
+		pin := f.Tools[name]
+		var exclude []string
+		if pin != nil {
+			exclude = pin.ExcludeFields
+		}
+		if registry.Decide(p.mode, registry.Item{Pin: pin, Fingerprint: registry.Tool(t, exclude), CommandChanged: commandChanged, High: p.high(t)}).Visible {
+			p.hidden[name], changed = "", true
+		}
+	}
+	switch {
+	case !changed:
+		return nil
+	case p.revision == "2026-07-28" && p.listen == nil:
+		return nil
+	case p.revision == "2026-07-28":
+		return []byte(`{"jsonrpc":"2.0","method":"notifications/tools/list_changed","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":` + string(jsonrpc.Serialize(p.listen)) + `}}}`)
+	}
+	return []byte(`{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}`)
 }

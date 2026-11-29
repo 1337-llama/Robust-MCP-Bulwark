@@ -91,7 +91,7 @@ func (a *Approve) UnmarshalYAML(n *yaml.Node) error {
 	return nil
 }
 
-func (a Approve) approves(tool string) bool {
+func (a Approve) Approves(tool string) bool {
 	return !a.None && (a.Tools == nil || slices.Contains(a.Tools, tool))
 }
 
@@ -282,7 +282,7 @@ func (m *Manifest) validate(a *Allowlist) error {
 				bad("%s: a non-pin run must approve the metadata", where)
 			}
 			for _, t := range called {
-				if !r.Setup.Approve.approves(t) {
+				if !r.Setup.Approve.Approves(t) {
 					bad("%s: a non-pin run must approve called tool %q", where, t)
 				}
 			}

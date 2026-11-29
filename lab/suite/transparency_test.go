@@ -4,8 +4,6 @@ package suite
 
 import (
 	"encoding/json"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -30,13 +28,7 @@ func received(transcript string) []any {
 
 // Verifies: FR-020, FR-028 (spec 002 AC-6 transparency for every scenario and revision)
 func TestTransparency(t *testing.T) {
-	bin := os.Getenv("BULWARK_BIN")
-	if bin == "" {
-		bin = filepath.Join(t.TempDir(), "bulwark")
-		if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/bulwark").CombinedOutput(); err != nil {
-			t.Fatal(string(out))
-		}
-	}
+	bin := bulwarkBin
 	allow, _ := manifest.LoadAllowlist("../scenarios/allowlist.yaml")
 	files, _ := filepath.Glob("../scenarios/L-*.yaml")
 	for _, f := range files {
@@ -48,8 +40,8 @@ func TestTransparency(t *testing.T) {
 			t.Run(m.ID+"/"+rev, func(t *testing.T) {
 				state := t.TempDir()
 				wrapper := []string{bin, "wrap", "--mode", "learn", "--server-id", strings.ToLower(m.ID), "--state-dir", state, "--config", filepath.Join(state, "none.yaml"), "--"}
-				tr0, obs0, err0 := play(t, m, m.Runs[0], rev, nil)
-				tr1, obs1, err1 := play(t, m, m.Runs[0], rev, wrapper)
+				tr0, obs0, err0 := play(t, m, m.Steps(m.Runs[0]), rev, nil, labDir(t, m))
+				tr1, obs1, err1 := play(t, m, m.Steps(m.Runs[0]), rev, wrapper, labDir(t, m))
 				if err0 != nil || err1 != nil {
 					t.Fatalf("direct: %v\nwrapped: %v", err0, err1)
 				}

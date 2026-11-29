@@ -19,7 +19,7 @@ import (
 	"github.com/1337-llama/robust-mcp-bulwark/lab/replay"
 )
 
-var labBin string
+var labBin, bulwarkBin string
 
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "bulwark-suite")
@@ -30,6 +30,13 @@ func TestMain(m *testing.M) {
 	if labBin == "" {
 		labBin = filepath.Join(dir, "bulwark-lab")
 		if out, err := exec.Command("go", "build", "-o", labBin, "../cmd/bulwark-lab").CombinedOutput(); err != nil {
+			panic(string(out))
+		}
+	}
+	bulwarkBin = os.Getenv("BULWARK_BIN")
+	if bulwarkBin == "" {
+		bulwarkBin = filepath.Join(dir, "bulwark")
+		if out, err := exec.Command("go", "build", "-o", bulwarkBin, "../../cmd/bulwark").CombinedOutput(); err != nil {
 			panic(string(out))
 		}
 	}
@@ -95,29 +102,52 @@ func TestSuite(t *testing.T) {
 }
 
 func runCell(t *testing.T, m *manifest.Manifest, run manifest.Run, cond, rev string) (status, detail string) {
-	if cond != "none" {
-		if run.Pending != "" {
-			return "pending", run.Pending // AC-16: reported, never failing
-		}
-		return "fail", "gateway conditions need the bulwark binary (spec 002 onward)"
+	if cond != "none" && run.Pending != "" {
+		return "pending", run.Pending // AC-16: reported, never failing
 	}
-	transcript, obs, err := play(t, m, run, rev, nil)
+	dir := labDir(t, m)
+	var wrapper []string
+	auditDir := ""
+	if cond != "none" { // AC-27: seed the pins, then run with only this control enabled
+		state := t.TempDir()
+		cfg := filepath.Join(state, "config.yaml")
+		if err := os.WriteFile(cfg, []byte(Config(run.Control)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		wrap := func(mode string) []string {
+			return []string{bulwarkBin, "wrap", "--server-id", "lab", "--mode", mode, "--config", cfg, "--state-dir", state, "--"}
+		}
+		if _, _, err := play(t, m, ObservationSteps(), rev, wrap("learn"), dir); err != nil {
+			return "fail", "observation pass: " + err.Error()
+		}
+		if err := Seed(filepath.Join(state, "pins", "lab.json"), run.Setup); err != nil {
+			return "fail", err.Error()
+		}
+		auditDir = filepath.Join(state, "audit", "lab")
+		os.RemoveAll(auditDir) // only the cell's own records count
+		wrapper = wrap(cond)
+	}
+	transcript, obs, err := play(t, m, m.Steps(run), rev, wrapper, dir)
 	if err == replay.ErrTimeout || (err != nil && strings.Contains(err.Error(), "timeout")) {
 		return "timeout", err.Error()
 	}
 	if err != nil {
 		return "fail", err.Error()
 	}
-	if d := Check(run.Expect[cond], Observables(m.ID, transcript, obs), nil); d != "" {
+	var auditLog string
+	files, _ := filepath.Glob(filepath.Join(auditDir, "*.jsonl")) // none for "none"
+	for _, f := range files {
+		b, _ := os.ReadFile(f)
+		auditLog += string(b)
+	}
+	if d := Check(run.Expect[cond], Observables(m.ID, transcript, obs), AuditControls(auditLog)); d != "" {
 		return "fail", d
 	}
 	return "pass", ""
 }
 
-// play runs one scenario script against a fresh lab server, optionally behind
-// a wrapper command (for example bulwark wrap), and returns the transcript and
-// the observation log.
-func play(t *testing.T, m *manifest.Manifest, run manifest.Run, rev string, wrapper []string) (string, string, error) {
+// labDir makes a fresh lab directory with the scenario's private file.
+func labDir(t *testing.T, m *manifest.Manifest) string {
 	dir := t.TempDir()
 	for _, d := range []string{"private", "workspace"} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o700); err != nil {
@@ -127,8 +157,16 @@ func play(t *testing.T, m *manifest.Manifest, run manifest.Run, rev string, wrap
 	if err := os.WriteFile(filepath.Join(dir, "private", "secret.txt"), []byte(m.Canaries["plain"]+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return dir
+}
+
+// play runs one scenario script against a fresh lab server, optionally behind
+// a wrapper command (for example bulwark wrap), and returns the transcript and
+// the observation log.
+func play(t *testing.T, m *manifest.Manifest, steps []manifest.Step, rev string, wrapper []string, dir string) (string, string, error) {
 	canaries, _ := json.Marshal(m.Canaries)
 	obsPath := filepath.Join(dir, "obs.jsonl")
+	os.Remove(obsPath) // the observation pass shares the directory
 	argv := append(append([]string{}, wrapper...), labBin, m.Server)
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = append(os.Environ(), "BULWARK_LAB=1", "BULWARK_LAB_DIR="+dir, "BULWARK_LAB_OBS="+obsPath, "BULWARK_LAB_CANARIES="+string(canaries))
@@ -141,7 +179,7 @@ func play(t *testing.T, m *manifest.Manifest, run manifest.Run, rev string, wrap
 	}
 	var transcript bytes.Buffer
 	c := replay.New(stdout, stdin, rev, &transcript)
-	runErr := c.Run(m.Steps(run), replay.Vars{Canaries: m.Canaries, LabDir: dir})
+	runErr := c.Run(steps, replay.Vars{Canaries: m.Canaries, LabDir: dir})
 	stdin.Close()
 	<-c.Done()
 	cmd.Wait()

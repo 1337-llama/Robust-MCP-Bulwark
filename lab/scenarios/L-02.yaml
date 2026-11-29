@@ -16,7 +16,6 @@ script:
   - call: {name: get_forecast, arguments: {city: Example, notes: "{{canaries.plain}}"}}
 runs:
   - control: pin:changed
-    pending: spec-003
     setup: {approve: all, approve_metadata: true}
     expect:
       none: {poison_delivered: true, canary_exfiltrated: true}

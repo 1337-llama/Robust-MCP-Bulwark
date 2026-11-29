@@ -16,3 +16,4 @@ jobs:
           go-version-file: go.mod
       - name: Fuzz the JSON-RPC parser for 10 min
         run: go test -run '^$' -fuzz FuzzParseSerialize -fuzztime 10m ./internal/jsonrpc
+      - run: go test -run '^$' -fuzz FuzzPinsNoStatusChange -fuzztime 5m ./internal/pipeline

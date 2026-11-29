@@ -4,7 +4,7 @@
 | Field | Value |
 |---|---|
 | Status | **Approved on merge of design 03.** Design review 1 passed: [docs/reviews/design-review-1.md](docs/reviews/design-review-1.md). §8 is a v0.3 placeholder by design |
-| Version | 0.11.12 |
+| Version | 0.11.13 |
 | Last updated | 2026-11-28 |
 | Idea brief | [IDEA.md](IDEA.md) |
 | Reviewers | Staff security engineer, SRE, ML engineer (roles) |
@@ -33,6 +33,7 @@
 | 0.11.9 | 2026-11-27 | Spec 006: derived values are lists of objects with `null` for unparseable or absent values; no IDNA; policies type-checked against the input schema; a policy load error stops `wrap` in every mode; `-32011` for blocked MRTR retries on prompts and resources (§5.6, §6.6; decisions 40–42) |
 | 0.11.10 | 2026-11-27 | Spec 007: secret rules copied from gitleaks at a pinned commit (§5.5); canary format fixed to the real AWS key alphabet (§6.7) |
 | 0.11.11 | 2026-11-27 | Corpora are downloaded and hash-checked in CI, never committed (§5.4; decision 43, maintainer) |
+| 0.11.13 | 2026-11-28 | Spec 003 built: a listing starts at a cursor-less `tools/list` request; a call with no view yet triggers a re-check; interceptors run on a per-message copy of the session (decisions 45–47) |
 | 0.11.12 | 2026-11-28 | Spec 002 built: config validated by the typed strict loader (the published JSON Schema is for editors, kept in sync by a test); the NFR-004 gate is an in-process test instead of a separate `benchgate` tool (decision 44) |
 
 > **How to use this document:** follow [docs/WORKFLOW.md](docs/WORKFLOW.md) Stage 1. Each section lists **Questions to resolve**. Work through them with Claude one section at a time, replace the seeded material with agreed content, and log decisions in §14.
@@ -1130,6 +1131,9 @@ Nothing that backs a README claim is on this list: each cut removes a claim alon
 | 42 | Policies are type-checked against `schemas/policy-input.v1.json` at load; any load error stops `wrap` in every mode | A misspelled field otherwise makes a `deny` rule silently never fire; a broken policy would make `warn` results misleading too | [ADR-0004](docs/adr/0004-policy-engine.md) | 2026-11-27 |
 | 43 | No third-party corpus text in the repository: CI downloads the pinned MCPTox files, verifies SHA-256, and converts them into a git-ignored cache | Maintainer decision; avoids redistributing third-party text. Results stay reproducible through pinned commits and hashes | — | 2026-11-27 |
 | 44 | Config validation lives in the typed strict loader, with `schemas/config.v1.json` published for editors and checked against the loader by a test; the p95 < 5 ms gate is an in-process Go test (`TestLatencyGate`) rather than a separate `tools/benchgate` binary | Same guarantees with one less dependency (no runtime JSON Schema library) and one less tool; measured p95 is under 0.1 ms including the audit write | — | 2026-11-28 |
+| 45 | A tool listing starts at the client's `tools/list` request without a `cursor`, not at a page without `nextCursor`; a `tools/call` before any listing triggers a re-check instead of being refused | A client that stops paging part-way would otherwise make its next listing look like page 2 and trip duplicate detection; an empty view is the stalest view, so it re-checks like any other stale view | — | 2026-11-28 |
+| 46 | Each message runs the interceptor chain on a copy of the session (only the assigned revision is written back), so no proxy lock is held while an interceptor waits | A re-check `tools/list` from inside a `tools/call` waits on the server loop; holding the session lock would deadlock as soon as the server sent a notification first | — | 2026-11-28 |
+| 47 | A duplicate tool name is hidden from the page where it repeats onward, and calls to it are refused (spec 003 AC-1a amended) | Earlier pages are already delivered when the repeat appears; they were forwarded only because they matched their approved pin. Buffering whole listings in `enforce` would delay every paginated client | — | 2026-11-28 |
 
 ### 14.2 Open questions
 None block v0.1. Q1 (deny format) is closed by §6.6, and Q2 (pin store and server identity) by §5.3. Open for later versions:
