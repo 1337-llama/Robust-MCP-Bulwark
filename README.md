@@ -89,7 +89,7 @@ cosign verify-blob --bundle checksums.txt.sigstore.json --certificate-oidc-issue
 ```
 
 ```bash
-gh attestation verify "bulwark-demo_${VERSION#v}_linux_amd64.tar.gz" -R 1337-llama/Robust-MCP-Bulwark --cert-identity-regex '(?i)^https://github\.com/1337-llama/robust-mcp-bulwark/\.github/workflows/release\.yml@refs/tags/v'
+gh attestation verify "bulwark-demo_${VERSION#v}_linux_amd64.tar.gz" --owner 1337-llama --cert-identity-regex '(?i)^https://github\.com/1337-llama/robust-mcp-bulwark/\.github/workflows/release\.yml@refs/tags/v'
 ```
 
 ```bash

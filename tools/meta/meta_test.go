@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -256,17 +257,16 @@ func TestReleasePipeline(t *testing.T) {
 	}
 	readme, release, ci, gr := read("README.md"), read(".github/workflows/release.yml"), read(".github/workflows/ci.yml"), read(".goreleaser.yaml")
 	for what, ok := range map[string]bool{
-		"NFR-011: README quickstart markers":                                 strings.Contains(readme, "<!-- quickstart:begin -->") && strings.Contains(readme, "<!-- quickstart:end -->") && strings.Contains(readme, "./demo.sh"),
-		"NFR-011: the release runs the README's commands":                    strings.Contains(release, "quickstart:begin") && strings.Contains(release, "download:begin"),
-		"NFR-011: every PR runs the demo archive":                            strings.Contains(ci, `demo/demo.sh" --results`),
-		"NFR-012: an SBOM per archive":                                       strings.Contains(gr, "sboms:") && strings.Contains(gr, "artifacts: archive"),
-		"NFR-012: keyless cosign signature with a bundle":                    strings.Contains(gr, "cmd: cosign") && strings.Contains(gr, "--bundle="),
-		"NFR-012: build attestations":                                        strings.Contains(release, "actions/attest-build-provenance@"),
-		"NFR-012: the draft is verified before publish":                      strings.Contains(release, "cosign verify-blob") || strings.Contains(readme, "cosign verify-blob"),
-		"NFR-012: identity checks survive a repository rename's case change": strings.Count(readme, `'(?i)^https://github\.com/1337-llama/robust-mcp-bulwark/\.github/workflows/release\.yml@refs/tags/v'`) == 2,
-		"NFR-015: govulncheck on PRs and releases":                           strings.Contains(ci, "govulncheck@") && strings.Contains(release, "govulncheck@"),
-		"NFR-015: dependency review":                                         strings.Contains(ci, "actions/dependency-review-action@"),
-		"NFR-015: secret scan with the allowlist":                            strings.Contains(ci, "gitleaks/v8@") && strings.Contains(ci, "--config .gitleaks.toml"),
+		"NFR-011: README quickstart markers":              strings.Contains(readme, "<!-- quickstart:begin -->") && strings.Contains(readme, "<!-- quickstart:end -->") && strings.Contains(readme, "./demo.sh"),
+		"NFR-011: the release runs the README's commands": strings.Contains(release, "quickstart:begin") && strings.Contains(release, "download:begin"),
+		"NFR-011: every PR runs the demo archive":         strings.Contains(ci, `demo/demo.sh" --results`),
+		"NFR-012: an SBOM per archive":                    strings.Contains(gr, "sboms:") && strings.Contains(gr, "artifacts: archive"),
+		"NFR-012: keyless cosign signature with a bundle": strings.Contains(gr, "cmd: cosign") && strings.Contains(gr, "--bundle="),
+		"NFR-012: build attestations":                     strings.Contains(release, "actions/attest-build-provenance@"),
+		"NFR-012: the draft is verified before publish":   strings.Contains(release, "cosign verify-blob") || strings.Contains(readme, "cosign verify-blob"),
+		"NFR-015: govulncheck on PRs and releases":        strings.Contains(ci, "govulncheck@") && strings.Contains(release, "govulncheck@"),
+		"NFR-015: dependency review":                      strings.Contains(ci, "actions/dependency-review-action@"),
+		"NFR-015: secret scan with the allowlist":         strings.Contains(ci, "gitleaks/v8@") && strings.Contains(ci, "--config .gitleaks.toml"),
 	} {
 		if !ok {
 			t.Error(what)
@@ -290,6 +290,33 @@ func TestReleasePipeline(t *testing.T) {
 		}
 		if j.Permissions["contents"] == "write" && job != "release" && job != "publish" {
 			t.Errorf("job %s has contents: write", job)
+		}
+	}
+}
+
+// Verifies: NFR-012 (spec 008 AC-8: both identity checks in the README accept this repository's release
+// workflow at a tag, in either capitalization of its name, and nothing else)
+func TestReleaseIdentityRegex(t *testing.T) {
+	b, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := regexp.MustCompile(`(?:--certificate-identity-regexp|--cert-identity-regex) '([^']+)'`).FindAllStringSubmatch(string(b), -1)
+	if len(found) != 2 {
+		t.Fatalf("want the cosign and gh identity checks, found %d", len(found))
+	}
+	for _, m := range found {
+		re := regexp.MustCompile(m[1])
+		for san, want := range map[string]bool{
+			"https://github.com/1337-llama/robust-mcp-bulwark/.github/workflows/release.yml@refs/tags/v0.1.0-rc.1": true, // rc.1, signed before the rename
+			"https://github.com/1337-llama/Robust-MCP-Bulwark/.github/workflows/release.yml@refs/tags/v0.1.0":      true,
+			"https://github.com/1337-llama/Robust-MCP-Bulwark/.github/workflows/release.yml@refs/heads/main":       false,
+			"https://github.com/1337-llama/Robust-MCP-Bulwark/.github/workflows/ci.yml@refs/tags/v0.1.0":           false,
+			"https://github.com/someone-else/Robust-MCP-Bulwark/.github/workflows/release.yml@refs/tags/v0.1.0":    false,
+		} {
+			if re.MatchString(san) != want {
+				t.Errorf("%s vs %s: want %v", m[1], san, want)
+			}
 		}
 	}
 }
