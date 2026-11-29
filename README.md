@@ -75,7 +75,7 @@ bulwark audit verify --server-id fs
 So far `bulwark wrap` is a strict, transparent, fully audited proxy. The defenses (pinning, analyzers, policy, secret redaction) arrive with specs 003–007; see the roadmap below.
 
 ## Limitations
-
+- The analyzers are patterns. A rephrased attack can slip past them; pinning and policy don't depend on detection. Unicode variation selectors (U+FE00–U+FE0F, U+E0100–U+E01EF) are not flagged.
 - **Bulwark is not a sandbox.** A malicious stdio server is local code running as you: it can read files or use the network directly, without going through MCP (AR-1). Run untrusted servers in a container, for example `bulwark wrap -- docker run -i --rm --network none <image>`, and keep Bulwark's state directory out of any directory mounted into it (AR-2).
 - **Bulwark adds no request timeout.** A server that never answers can stall its client, with or without Bulwark.
 - **Prompt injection is limited, not solved.** Bulwark restricts what a hijacked agent can see and do; it can't make a model ignore instructions.

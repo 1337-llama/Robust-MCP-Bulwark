@@ -4,12 +4,13 @@
 package analyzers
 
 import (
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"fmt"
 	"regexp"
 	"slices"
 	"sort"
-	"strings"
 	"sync"
 
 	"go.yaml.in/yaml/v3"
@@ -46,10 +47,38 @@ type Finding struct {
 	Excerpt        string // ≤ 120 characters, escaped
 }
 
-// Context is what an analyzer may know beyond the object itself.
+// Context is what an analyzer may know beyond the object itself. Reuse one
+// Context for a whole listing (changing Self): its name index and cache key
+// are built once.
 type Context struct {
 	Self  string   // this tool's name (CH-1)
 	Tools []string // the other tools of the same server, from the current listing (AC-8)
+
+	idx     *nameIndex
+	toolsID string
+}
+
+func (c *Context) index() *nameIndex {
+	if c.idx == nil {
+		c.idx = newNameIndex(c.Tools)
+	}
+	return c.idx
+}
+
+// toolsKey identifies the tool list without ambiguity (length-prefixed, hashed).
+func (c *Context) toolsKey() string {
+	if c.toolsID == "" {
+		c.toolsID = digest(c.Tools...)
+	}
+	return c.toolsID
+}
+
+func digest(fields ...string) string {
+	h := sha256.New()
+	for _, f := range fields {
+		fmt.Fprintf(h, "%d:%s", len(f), f)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 type rule struct {
@@ -140,7 +169,7 @@ func (s *Set) Analyze(ch string, v *jsonrpc.Value, ctx *Context, key string) []F
 		ctx = &Context{}
 	}
 	if key != "" {
-		key = ch + "\x00" + key + "\x00" + ctx.Self + "\x00" + strings.Join(ctx.Tools, "\x00")
+		key = digest(ch, key, ctx.Self, ctx.toolsKey())
 		s.mu.Lock()
 		f, ok := s.cache[key]
 		s.mu.Unlock()
@@ -150,8 +179,12 @@ func (s *Set) Analyze(ch string, v *jsonrpc.Value, ctx *Context, key string) []F
 	}
 	texts, truncated := Extract(v)
 	var out []Finding
-	for _, loc := range truncated {
-		out = append(out, Finding{Analyzer: "analysis", Rule: "analysis.truncated", Severity: Low, Location: loc})
+	for _, loc := range truncated { // high on tools and metadata: padding must not hide a payload in enforce
+		sev := Low
+		if ch == "CH-1" || ch == "CH-2" {
+			sev = High
+		}
+		out = append(out, Finding{Analyzer: "analysis", Rule: "analysis.truncated", Severity: sev, Location: loc})
 	}
 	if s.enabled["unicode.hidden"] {
 		out = append(out, unicodeHidden(texts, v, ch)...)

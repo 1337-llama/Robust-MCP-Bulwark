@@ -197,7 +197,8 @@ func (p *Pins) list(m *jsonrpc.Message, s *Session, f *registry.File, commandCha
 			p.seen[n.Str] = true
 		}
 	}
-	dup, listing := p.dup, p.listingNames()
+	dup := p.dup
+	actx := &analyzers.Context{Tools: p.listingNames()} // one name index per page
 	var findings []Finding
 	var controls []string
 	var kept []*jsonrpc.Value
@@ -221,7 +222,8 @@ func (p *Pins) list(m *jsonrpc.Message, s *Session, f *registry.File, commandCha
 			p.exclude[name] = slices.Clone(exclude)
 		}
 		fp := registry.Tool(t, exclude)
-		high, af := p.analyze("CH-1", t, &analyzers.Context{Self: name, Tools: listing}, fp, "/tools/"+escapePtr(name))
+		actx.Self = name
+		high, af := p.analyze("CH-1", t, actx, fp, "/tools/"+escapePtr(name))
 		findings = append(findings, af...)
 		dec := registry.Decide(s.Mode, registry.Item{Pin: pin, Fingerprint: fp, Duplicate: dup[name], CommandChanged: commandChanged, High: high})
 		for _, r := range dec.Findings {
@@ -654,6 +656,7 @@ func (p *Pins) revealed() []byte {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	changed := false
+	actx := &analyzers.Context{Tools: p.listingNames()}
 	for name, t := range p.tools {
 		if c := p.hidden[name]; c == "" || c == "pin:duplicate_name" {
 			continue
@@ -664,7 +667,8 @@ func (p *Pins) revealed() []byte {
 			exclude = pin.ExcludeFields
 		}
 		fp := registry.Tool(t, exclude)
-		high, _ := p.analyze("CH-1", t, &analyzers.Context{Self: name, Tools: p.listingNames()}, fp, "")
+		actx.Self = name
+		high, _ := p.analyze("CH-1", t, actx, fp, "")
 		if registry.Decide(p.mode, registry.Item{Pin: pin, Fingerprint: fp, CommandChanged: commandChanged, High: high}).Visible {
 			p.hidden[name], changed = "", true
 		}

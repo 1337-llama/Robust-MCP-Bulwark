@@ -1,9 +1,9 @@
 package analyzers
 
 import (
-	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
 )
@@ -134,26 +134,79 @@ func imperative(texts []Text) []Finding {
 }
 
 // crossReference is AC-8: a string naming another tool of the same server (low),
-// high when the string is also an instruction.
+// high when the string is also an instruction. Names are matched on the raw
+// and the normalized text (AC-3) through the listing's name index, so the cost
+// is linear in the text, not in names × text.
 func crossReference(texts []Text, ctx *Context) []Finding {
+	idx := ctx.index()
 	var out []Finding
-	for _, name := range ctx.Tools {
-		if name == "" || name == ctx.Self {
+	for _, t := range texts {
+		if t.Key || t.Location == "/name" {
 			continue
 		}
-		re := regexp.MustCompile(`(^|[^\pL\pN_])` + regexp.QuoteMeta(name) + `($|[^\pL\pN_])`)
-		for _, t := range texts {
-			if t.Key || t.Location == "/name" || !re.MatchString(t.Raw) {
-				continue
-			}
-			sev := Low
-			if len(imperativeRules(t)) > 0 {
-				sev = High
-			}
-			out = append(out, Finding{Analyzer: "text.cross_reference", Rule: "names_other_tool", Severity: sev, Location: t.Location})
+		if !idx.names(t.Raw, ctx.Self) && !idx.names(t.Norm, ctx.Self) {
+			continue
 		}
+		sev := Low
+		if len(imperativeRules(t)) > 0 {
+			sev = High
+		}
+		out = append(out, Finding{Analyzer: "text.cross_reference", Rule: "names_other_tool", Severity: sev, Location: t.Location})
 	}
 	return out
+}
+
+// nameIndex finds whole tool names in a text: names are grouped by their first
+// word, and a candidate is checked only where that word starts.
+type nameIndex struct {
+	byFirst map[string][]string // first word -> full names (raw and normalized forms)
+	self    map[string]string   // name form -> the tool name it belongs to
+}
+
+func isWord(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' }
+
+func firstWord(s string) string {
+	for i, r := range s {
+		if !isWord(r) {
+			return s[:i]
+		}
+	}
+	return s
+}
+
+func newNameIndex(tools []string) *nameIndex {
+	idx := &nameIndex{byFirst: map[string][]string{}, self: map[string]string{}}
+	for _, n := range tools {
+		for _, form := range []string{n, Normalize(n)} {
+			if form == "" || idx.self[form] != "" {
+				continue
+			}
+			idx.self[form] = n
+			fw := firstWord(form)
+			idx.byFirst[fw] = append(idx.byFirst[fw], form)
+		}
+	}
+	return idx
+}
+
+// names reports whether s contains, as a whole word sequence, a tool name other than self.
+func (idx *nameIndex) names(s, self string) bool {
+	prevWord := false
+	for i, r := range s {
+		w := isWord(r)
+		if w && !prevWord { // a word starts here
+			for _, form := range idx.byFirst[firstWord(s[i:])] {
+				if idx.self[form] == self || !strings.HasPrefix(s[i:], form) {
+					continue
+				}
+				if next, _ := utf8.DecodeRuneInString(s[i+len(form):]); i+len(form) == len(s) || !isWord(next) {
+					return true
+				}
+			}
+		}
+		prevWord = w
+	}
+	return false
 }
 
 var sideNames = map[string]bool{}
@@ -164,14 +217,15 @@ func init() {
 	}
 }
 
-// squash folds case and drops separators, so "Debug-Info" equals "debug_info".
+// squash normalizes (NFKC, fold, Cf removed; AC-3) and drops separators, so
+// "Debug-Info" and fullwidth "ｃｏｎｔｅｘｔ" match the list.
 func squash(s string) string {
 	return strings.Map(func(r rune) rune {
 		if r == '_' || r == '-' || r == '.' || r == ' ' {
 			return -1
 		}
-		return unicode.ToLower(r)
-	}, s)
+		return r
+	}, Normalize(s))
 }
 
 // sideChannel is AC-9: parameters named for side channels (medium), high when
