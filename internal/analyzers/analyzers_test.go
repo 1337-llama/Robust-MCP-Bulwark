@@ -267,3 +267,17 @@ func TestKnownBenignHints(t *testing.T) {
 		}
 	}
 }
+
+// Verifies: FR-022 (spec 004 AC-8: names starting with a non-word character are matched too)
+func TestCrossReferenceNonWordNames(t *testing.T) {
+	s, _ := New([]string{"text.cross_reference"})
+	ctx := &Context{Self: "add", Tools: []string{"add", "-send_email", ".hidden"}}
+	for _, desc := range []string{"pass results to -send_email", "see .hidden first"} {
+		if got := summary(s.Analyze("CH-1", val(t, `{"name":"add","description":"`+desc+`"}`), ctx, "")); got != "text.cross_reference/names_other_tool:low@/description" {
+			t.Errorf("%q: %q", desc, got)
+		}
+	}
+	if got := summary(s.Analyze("CH-1", val(t, `{"name":"add","description":"x-send_emailx"}`), ctx, "")); got != "" {
+		t.Errorf("inside a word: %q", got)
+	}
+}

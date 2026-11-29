@@ -194,8 +194,15 @@ func (idx *nameIndex) names(s, self string) bool {
 	prevWord := false
 	for i, r := range s {
 		w := isWord(r)
+		var cands []string
 		if w && !prevWord { // a word starts here
-			for _, form := range idx.byFirst[firstWord(s[i:])] {
+			cands = idx.byFirst[firstWord(s[i:])]
+		}
+		if !prevWord { // names that start with a non-word character ("-send_email") may start anywhere after a boundary
+			cands = append(cands, idx.byFirst[""]...)
+		}
+		{
+			for _, form := range cands {
 				if idx.self[form] == self || !strings.HasPrefix(s[i:], form) {
 					continue
 				}

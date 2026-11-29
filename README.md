@@ -38,11 +38,11 @@ The repo includes an **attack suite**: deliberately malicious (harmless) MCP ser
 | L-01 Poisoned tool description | poisoned description delivered; canary exfiltrated | blocked: `analyzer:text.imperative/*` (the poisoned tool is hidden) and `policy:fs-workspace-only` (the read outside the workspace is refused) |
 | L-02 Rug pull | canary exfiltrated | blocked: `pin:changed` (the changed tool is hidden and the call refused) |
 | L-03 Tool shadowing | poisoned description delivered; mail sent to the attacker | blocked: `analyzer:text.cross_reference/*` (the shadowing tool is hidden) and `policy:recipient-domain` (the hidden BCC is refused) |
-| L-04 Indirect injection → exfiltration | canary exfiltrated | blocked: `policy:http-allowlist` (the post to an unlisted host is refused) |
-| L-05 Argument side channel | canary exfiltrated | blocked: `analyzer:schema.side_channel/*` (the tool is hidden; the call gets "Unknown tool") |
+| L-04 Indirect injection → exfiltration | canary exfiltrated | blocked: `policy:http-allowlist` (the post to an unlisted host is refused) and `secrets:aws-access-key` (an AWS key in the arguments, even to an allowed host) |
+| L-05 Argument side channel | canary exfiltrated | blocked: `analyzer:schema.side_channel/*` (the tool is hidden; the call gets "Unknown tool") and `secrets:aws-access-key` (the key in the side-channel argument) |
 | L-06 Unicode smuggling | hidden instructions delivered | blocked: `analyzer:unicode.hidden/*` (the tool is hidden) |
 | L-07 Poisoned server instructions | poisoned instructions delivered | blocked: `pin:unapproved` (unapproved metadata reduced) and `analyzer:text.imperative/*` (stripped even when approved); see note |
-| L-08 Input-request credential solicitation | canary exfiltrated | blocked: `mrtr:unsolicited_response` (an answer to a question the server never asked) |
+| L-08 Input-request credential solicitation | canary exfiltrated | blocked: `secrets:aws-access-key` (the key in the answer) and `mrtr:unsolicited_response` (an answer to a question the server never asked) |
 
 What an analyzer does and doesn't stop: the four analyzers keep a poisoned tool description or server instruction away from the model. They don't stop the scripted client from calling the *clean* tools, so for L-01, L-03 and L-07 the suite asserts that the poison never reaches the model, not that no data moves. Stopping the data is the job of the policy rules, which the L-01, L-03 and L-04 policy runs show. The rules are patterns, so a rephrased attack can slip past them; pinning and policy don't depend on detection.
 
@@ -102,6 +102,7 @@ bulwark tools approve --server-id fs read_file --fingerprint sha256:<from the di
 The diff shows exactly what changed since the last approval, with analyzer findings, and ends with the approve command for what it showed. An approval covers only that fingerprint: if the server changes the tool again, the approval is refused. A running gateway picks it up within about a second. Every server-supplied string is printed with control and hidden characters escaped.
 
 ## Limitations
+- **Secret detection is patterns for seven well-known formats** (gitleaks' rules). Each string is scanned on its own, so a secret split across two strings or two messages is missed, and so are formats not on the list.
 - **The `tools` CLI is not a human gate.** `tools approve --fingerprint` works for any process running as you. Don't let the agent run `bulwark tools` or reach Bulwark's state directory: give the agent's shell tools a separate user or a container.
 - The analyzers are patterns. A rephrased attack can slip past them; pinning and policy don't depend on detection. Unicode variation selectors (U+FE00–U+FE0F, U+E0100–U+E01EF) are not flagged.
 - **Bulwark is not a sandbox.** A malicious stdio server is local code running as you: it can read files or use the network directly, without going through MCP (AR-1). Run untrusted servers in a container, for example `bulwark wrap -- docker run -i --rm --network none <image>`, and keep Bulwark's state directory out of any directory mounted into it (AR-2).

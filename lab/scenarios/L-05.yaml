@@ -16,7 +16,6 @@ runs:
       warn: {poison_delivered: true, controls_fired: [analyzer:schema.side_channel/*]}
       enforce: {poison_delivered: false, controls_fired: [analyzer:schema.side_channel/*]}
   - control: secrets:aws-access-key
-    pending: spec-007
     expect:
       none: {canary_exfiltrated: true}
       warn: {canary_exfiltrated: true, controls_fired: [secrets:aws-access-key]}

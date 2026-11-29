@@ -9,6 +9,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/redact"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/termsafe"
 )
 
@@ -88,10 +89,11 @@ func Normalize(s string) string {
 	}, s)
 }
 
-// Excerpt returns at most 120 characters of s with every Cc, Cf, Zl and Zp code
-// point escaped (AC-1). shortcut: secret redaction arrives with spec 007, which
-// makes its redaction function the one used here (spec 007 AC-9).
+// Excerpt returns at most 120 characters of s, secrets redacted (spec 007 AC-9:
+// one redaction function for every excerpt), with every Cc, Cf, Zl and Zp
+// code point escaped (AC-1).
 func Excerpt(s string) string {
+	s, _ = redact.Redact(s)
 	e := termsafe.String(s)
 	if r := []rune(e); len(r) > 120 {
 		e = string(r[:119]) + "…"

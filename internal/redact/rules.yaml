@@ -1,0 +1,37 @@
+# Secret rules (spec 007 AC-1), copied from gitleaks config/gitleaks.toml at commit
+# 5f6ec56cfa6f8c67648d863582c7ae2f206d5c1c (MIT; see GITLEAKS-LICENSE). Entropy
+# thresholds and allowlists are not used. Where a pattern has a capture group,
+# only group 1 is the match. One change: stripe-live-key keeps only the "live"
+# prefix of gitleaks' stripe-access-token ((?:test|live|prod) -> live).
+# Updating is a reviewed PR that shows the upstream diff.
+version: 1
+source: {repo: https://github.com/gitleaks/gitleaks, commit: 5f6ec56cfa6f8c67648d863582c7ae2f206d5c1c, file: config/gitleaks.toml}
+rules:
+  - id: aws-access-key
+    severity: high
+    gitleaks: [aws-access-token]
+    patterns: ['\b((?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16})\b']
+  - id: github-token
+    severity: high
+    gitleaks: [github-pat, github-oauth, github-app-token, github-fine-grained-pat]
+    patterns: ['ghp_[0-9a-zA-Z]{36}', 'gho_[0-9a-zA-Z]{36}', '(?:ghu|ghs)_[0-9a-zA-Z]{36}', 'github_pat_\w{82}']
+  - id: slack-token
+    severity: high
+    gitleaks: [slack-bot-token, slack-user-token, slack-legacy-token]
+    patterns: ['xoxb-[0-9]{10,13}-[0-9]{10,13}[a-zA-Z0-9-]*', 'xox[pe](?:-[0-9]{10,13}){3}-[a-zA-Z0-9-]{28,34}', 'xox[os]-\d+-\d+-\d+-[a-fA-F\d]+']
+  - id: google-api-key
+    severity: high
+    gitleaks: [gcp-api-key]
+    patterns: ['\b(AIza[\w-]{35})(?:[\x60''"\s;]|\\[nr]|$)']
+  - id: stripe-live-key
+    severity: high
+    gitleaks: [stripe-access-token]
+    patterns: ['\b((?:sk|rk)_live_[a-zA-Z0-9]{10,99})(?:[\x60''"\s;]|\\[nr]|$)']
+  - id: private-key
+    severity: high
+    gitleaks: [private-key]
+    patterns: ['(?i)-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----[\s\S-]{64,}?KEY(?: BLOCK)?-----']
+  - id: jwt
+    severity: medium
+    gitleaks: [jwt]
+    patterns: ['\b(ey[a-zA-Z0-9]{17,}\.ey[a-zA-Z0-9\/\\_-]{17,}\.(?:[a-zA-Z0-9\/\\_-]{10,}={0,2})?)(?:[\x60''"\s;]|\\[nr]|$)']

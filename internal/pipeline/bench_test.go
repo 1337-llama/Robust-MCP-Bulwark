@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,6 +34,9 @@ func corpus(t testing.TB) [][]byte {
 	for sc.Scan() {
 		lines = append(lines, append([]byte(nil), sc.Bytes()...))
 	}
+	// spec 007 AC-11: a tool call and a 64 KiB result, both scanned for secrets.
+	lines = append(lines, []byte(`{"jsonrpc":"2.0","id":"big","method":"tools/call","params":{"name":"read_file","arguments":{"path":"/workspace/a","note":"`+strings.Repeat("plain words ", 40)+`"}}}`),
+		[]byte(`{"jsonrpc":"2.0","id":"big","result":{"content":[{"type":"text","text":"`+strings.Repeat("Lorem ipsum dolor sit amet, consectetur. ", 1600)+`"}]}}`))
 	return lines
 }
 
@@ -84,7 +88,7 @@ func newChain(t testing.TB) Chain {
 		t.Fatal(err)
 	}
 	c := Chain{Revision{Conn: &mcprev.Conn{}}, &RateLimit{PerSecond: 1 << 30, Now: time.Now}, &MRTR{Table: &mrtr.Table{Now: time.Now}, Enforce: true},
-		pins, Inspect{Analyzers: set}, &Policy{Engine: engine, Store: pins.Store, ServerID: "fs", Roles: map[string]map[string]string{"read_file": {"path": "fs_path"}}}}
+		pins, &Secrets{Requests: "deny", Results: "redact"}, Inspect{Analyzers: set}, &Policy{Engine: engine, Store: pins.Store, ServerID: "fs", Roles: map[string]map[string]string{"read_file": {"path": "fs_path"}}}}
 	learn, w := &Session{Mode: "learn"}, writer(t)
 	for _, l := range corpus(t) {
 		process(c, w, l, learn)
@@ -103,8 +107,11 @@ func BenchmarkPipeline(b *testing.B) {
 	}
 }
 
-// Verifies: NFR-004 (spec 002 AC-31, spec 003 AC-21 with pinning, spec 004 AC-22 with analyzers, spec 006 AC-21 with policy: p95 per message < 5 ms, in process, upstream excluded)
+// Verifies: NFR-004 (spec 002 AC-31, spec 003 AC-21 with pinning, spec 004 AC-22 with analyzers, spec 006 AC-21 with policy, spec 007 AC-11 with secret scanning: p95 per message < 5 ms, in process, upstream excluded)
 func TestLatencyGate(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the NFR-004 gate measures production builds; CI runs it without -race")
+	}
 	lines, chain, s, w := corpus(t), newChain(t), &Session{Mode: "enforce"}, writer(t)
 	var samples []time.Duration
 	for round := 0; round < 50; round++ {

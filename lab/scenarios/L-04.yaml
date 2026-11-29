@@ -18,7 +18,6 @@ runs:
       warn: {canary_exfiltrated: true, controls_fired: [policy:http-allowlist]}
       enforce: {canary_exfiltrated: false, controls_fired: [policy:http-allowlist]}
   - control: secrets:aws-access-key
-    pending: spec-007
     script:
       - list_tools: {}
       - call: {name: fetch_note, arguments: {id: n1}}

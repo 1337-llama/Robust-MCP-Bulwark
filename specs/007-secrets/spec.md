@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Ready (on merge of this PR) |
+| Status | Done |
 | Traces to | FR-025 (also FR-035's secret check, NFR-004); threats T-10; mitigations M-4, M-9 |
 | Milestone | M3 |
 | Depends on | Spec 002 (pipeline, audit), spec 004 (string walker, excerpts), spec 006 (block forms, `-32011`) |
