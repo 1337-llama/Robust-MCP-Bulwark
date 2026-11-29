@@ -1,6 +1,8 @@
 package main
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -205,5 +207,39 @@ func TestWorkflows(t *testing.T) {
 		if !compare {
 			t.Error("suite.yml does not compare two suite runs (NFR-008)")
 		}
+	}
+}
+
+func tgz(t *testing.T, names ...string) string {
+	p := filepath.Join(t.TempDir(), "a.tar.gz")
+	f, _ := os.Create(p)
+	gz := gzip.NewWriter(f)
+	tw := tar.NewWriter(gz)
+	for _, n := range names {
+		tw.WriteHeader(&tar.Header{Name: n, Mode: 0o644, Size: 1})
+		tw.Write([]byte("x"))
+	}
+	tw.Close()
+	gz.Close()
+	f.Close()
+	return p
+}
+
+// Verifies: FR-007 (spec 008 AC-4, T-L2: each archive holds exactly what it may)
+func TestArchiveCheck(t *testing.T) {
+	if bad := archiveCheck("user", tgz(t, "bulwark", "LICENSE", "README.md")); bad != "" {
+		t.Error(bad)
+	}
+	if archiveCheck("user", tgz(t, "bulwark", "LICENSE", "README.md", "bulwark-lab")) == "" {
+		t.Error("lab code in the user archive must fail")
+	}
+	if archiveCheck("user", tgz(t, "bulwark", "LICENSE")) == "" {
+		t.Error("a missing README must fail")
+	}
+	if bad := archiveCheck("demo", tgz(t, "bulwark", "bulwark-lab", "demo.sh", "LICENSE", "lab/scenarios/L-01.yaml", "lab/scenarios/allowlist.yaml", "lab/policies/l01-fs-workspace-only.rego.tmpl")); bad != "" {
+		t.Error(bad)
+	}
+	if archiveCheck("demo", tgz(t, "bulwark", "bulwark-lab", "demo.sh", "lab/scenarios/L-01.yaml", "lab/scenarios/allowlist.yaml", "internal/x.go")) == "" {
+		t.Error("source files in the demo archive must fail")
 	}
 }

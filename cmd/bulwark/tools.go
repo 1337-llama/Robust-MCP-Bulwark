@@ -84,7 +84,7 @@ func tools(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		obs:  registry.ObservedStore{Path: filepath.Join(*stateDir, "pins", *id+".observed.json")}}
 	if cfg, err := config.Load(*cfgPath); err == nil {
 		e.roles = cfg.Servers[*id].ArgRoles
-	} else if _, serr := os.Stat(*cfgPath); serr == nil {
+	} else if fi, serr := os.Stat(*cfgPath); serr == nil && fi.Size() > 0 {
 		fmt.Fprintln(stderr, "bulwark: tools: warning: configuration not read, so argument roles are not shown:", termsafe.String(err.Error()))
 	}
 	name := ""

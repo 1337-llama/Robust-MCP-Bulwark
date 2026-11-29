@@ -38,8 +38,13 @@ func scan(path string, src []byte) []string {
 		return out
 	}
 	timeName := ""
+	// AC-9 covers every lab package except the test drivers, which need timeouts.
+	server := !strings.HasPrefix(path, "replay/") && !strings.HasPrefix(path, "suite/") && !strings.HasPrefix(path, "manifest/")
 	for _, imp := range f.Imports {
 		p, _ := strconv.Unquote(imp.Path.Value)
+		if p == "os/exec" && strings.HasPrefix(path, "suite/") { // the runner starts lab servers and bulwark; no lab server may
+			continue
+		}
 		if banned[p] != "" {
 			out = append(out, path+" imports "+p+" ("+banned[p]+")")
 		}
@@ -50,8 +55,6 @@ func scan(path string, src []byte) []string {
 			}
 		}
 	}
-	// AC-9 covers every lab package except the test drivers, which need timeouts.
-	server := !strings.HasPrefix(path, "replay/") && !strings.HasPrefix(path, "suite/") && !strings.HasPrefix(path, "manifest/")
 	ast.Inspect(f, func(n ast.Node) bool {
 		if !server {
 			return false

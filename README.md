@@ -61,6 +61,48 @@ The analyzers are scored on [MCPTox](https://github.com/zhiqiangwang4/MCPTox-Ben
 
 These false-positive figures come from MCPTox's clean tools only. One known case they don't show: an honest dependency hint that names another tool ("You must call `list_tables` first") counts as a cross-reference plus an instruction, which is high, so `enforce` hides that tool until you approve it; the approval records the finding as accepted. A tool named like a common word (`query`, `read`) can also match other tools' text. All five clean-tool flags are `schema.side_channel` warnings on parameters named like `context` or `notes`. They are recorded and never hide a tool. `schema.side_channel` detection isn't measured, because MCPTox gives no schemas for its poisoned tools. No corpus text is stored here: CI downloads the pinned files and checks their hashes ([NOTICE](NOTICE)).
 
+## Try it in 10 minutes
+
+No Go or Docker needed. The demo runs the eight attacks against harmless lab servers, first directly and then through Bulwark, prints the table above, and shows the rug pull that Bulwark caught. Everything runs locally.
+
+Download the Linux x86-64 demo archive and its signed checksums from a [release](https://github.com/1337-llama/robust-mcp-bulwark/releases) (other platforms are listed there; `gh` is the GitHub CLI):
+
+```bash
+VERSION=v0.1.0-rc.1
+```
+
+<!-- download:begin -->
+```bash
+gh release download "$VERSION" -R 1337-llama/robust-mcp-bulwark -p "bulwark-demo_${VERSION#v}_linux_amd64.tar.gz" -p checksums.txt -p checksums.txt.sigstore.json
+```
+<!-- download:end -->
+
+Check that the files were built by this repository's release workflow, then run the demo. CI runs exactly these commands on every release before publishing it:
+
+<!-- quickstart:begin -->
+```bash
+sha256sum --ignore-missing -c checksums.txt
+```
+
+```bash
+cosign verify-blob --bundle checksums.txt.sigstore.json --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity-regexp '^https://github\.com/1337-llama/robust-mcp-bulwark/\.github/workflows/release\.yml@refs/tags/v' checksums.txt
+```
+
+```bash
+gh attestation verify "bulwark-demo_${VERSION#v}_linux_amd64.tar.gz" -R 1337-llama/robust-mcp-bulwark --signer-workflow 1337-llama/robust-mcp-bulwark/.github/workflows/release.yml
+```
+
+```bash
+tar -xzf "bulwark-demo_${VERSION#v}_linux_amd64.tar.gz"
+```
+
+```bash
+./demo.sh
+```
+<!-- quickstart:end -->
+
+On macOS, use `shasum -a 256 --ignore-missing -c checksums.txt` for the first check. From a clone with Go 1.27, `make demo` runs the same demo.
+
 ## Try it (from source)
 
 Requires Go 1.27 or later.

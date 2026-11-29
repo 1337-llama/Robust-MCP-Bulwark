@@ -19,6 +19,8 @@ jobs:
       - run: go vet ./...
       - run: go tool staticcheck ./...
       - run: go test ./...
+      - name: Known vulnerabilities in reachable code fail the build (spec 008 AC-10)
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
       - name: Example policy tests (spec 006 AC-19)
         run: go run ./cmd/bulwark policy test --policy-dir examples/policies
   meta:
@@ -41,6 +43,11 @@ jobs:
         env:
           BASE: ${{ github.base_ref }}
         run: git diff --name-only "origin/$BASE...HEAD" > "$RUNNER_TEMP/changed.txt" && go run ./tools/meta frozen "$RUNNER_TEMP/changed.txt"
+      - name: Secret scan of the PR's commits (spec 008 AC-10; allowlist in .gitleaks.toml)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.base_ref }}
+        run: go run github.com/zricethezav/gitleaks/v8@v8.30.1 git --config .gitleaks.toml --redact --log-opts "origin/$BASE..HEAD" .
       - name: A baseline change states its reason (spec 004 AC-19)
         if: github.event_name == 'pull_request'
         env:
@@ -85,3 +92,40 @@ jobs:
         run: go test -run '^$' -fuzz FuzzParseSerialize -fuzztime 60s ./internal/jsonrpc
       - name: Fuzz pin status transitions for 30 s (spec 003 T8)
         run: go test -run '^$' -fuzz FuzzPinsNoStatusChange -fuzztime 30s ./internal/pipeline
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
+  release-check:
+    # The release path on every PR, so it can't rot between tags (spec 008 AC-9).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: anchore/sbom-action/download-syft@fffec3d851af758d56fee099cf3fbf8aa8779843 # v0.24.3
+      - name: Snapshot archives, unsigned
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.2
+          args: release --snapshot --clean --skip=sign
+      - name: Archive contents (AC-4)
+        run: |
+          for f in dist/bulwark_*.tar.gz; do go run ./tools/meta archive user "$f"; done
+          for f in dist/bulwark-demo_*.tar.gz; do go run ./tools/meta archive demo "$f"; done
+      - name: The demo from the snapshot archive equals the suite (AC-1 to AC-3)
+        run: |
+          mkdir "$RUNNER_TEMP/demo"
+          tar -xzf dist/bulwark-demo_*_linux_amd64.tar.gz -C "$RUNNER_TEMP/demo"
+          "$RUNNER_TEMP/demo/demo.sh" --results "$RUNNER_TEMP/demo.json" | tee "$RUNNER_TEMP/demo.txt"
+          grep -q "LAB ONLY" "$RUNNER_TEMP/demo.txt"
+          grep -q "approve with: bulwark tools approve --server-id lab get_forecast" "$RUNNER_TEMP/demo.txt"
+          BULWARK_RESULTS="$RUNNER_TEMP/results.json" go test -count=1 ./lab/suite
+          go run ./tools/ci-summary -subset "$RUNNER_TEMP/demo.json" "$RUNNER_TEMP/results.json"
