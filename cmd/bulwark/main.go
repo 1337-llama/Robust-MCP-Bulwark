@@ -38,6 +38,13 @@ var version = "dev" // set with -ldflags at release
 
 var validID = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
+// validServerID: the id becomes a path segment and a glob. "." and ".." would make
+// audit/<id> the state directory or its parent, and "<x>.observed" would make
+// pins/<id>.json the observation file of server <x>.
+func validServerID(id string) bool {
+	return validID.MatchString(id) && id != "." && id != ".." && !strings.HasSuffix(id, ".observed")
+}
+
 const usage = `usage:
   bulwark wrap    [--server-id ID] [--mode learn|warn|enforce] [--config FILE] [--state-dir DIR] -- <command> [args...]
   bulwark audit   verify  [--server-id ID | FILE...]
@@ -149,8 +156,8 @@ func wrap(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail("%v", err)
 	}
-	if *serverID != "" && !validID.MatchString(*serverID) { // it becomes a path and a glob
-		return fail("--server-id must match %s", validID)
+	if *serverID != "" && !validServerID(*serverID) {
+		return fail("--server-id must match %s, not be . or .., and not end in .observed", validID)
 	}
 	id, err := state.ServerID(*serverID, effective, digest)
 	if err != nil {

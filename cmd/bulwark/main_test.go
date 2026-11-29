@@ -58,8 +58,15 @@ func TestCLI(t *testing.T) {
 	if code, _, _ := bulwark(t, "", "wrap", "--server-id", "web", "--config", filepath.Join(state, "bad2.yaml"), "--state-dir", state, "--", "true"); code != 1 {
 		t.Errorf("broken config without --mode must not run: %d", code)
 	}
-	if code, _, _ := bulwark(t, "", "wrap", "--server-id", "../x", "--state-dir", state, "--", "true"); code != 1 {
-		t.Errorf("path-like server id accepted: %d", code)
+	// "s.observed" would make pins/s.observed.json, the observation file of server "s";
+	// "." and ".." would turn audit/<id> into the state directory or its parent.
+	for _, id := range []string{"../x", ".", "..", "s.observed"} {
+		if code, _, _ := bulwark(t, "", "wrap", "--server-id", id, "--state-dir", state, "--", "true"); code != 1 {
+			t.Errorf("wrap accepted server id %q: %d", id, code)
+		}
+		if code, _, _ := bulwark(t, "", "tools", "list", "--server-id", id, "--state-dir", state); code != 2 {
+			t.Errorf("tools accepted server id %q: %d", id, code)
+		}
 	}
 }
 

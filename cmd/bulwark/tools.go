@@ -70,8 +70,8 @@ func tools(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err := fs.Parse(flagArgs); err != nil {
 		return 2
 	}
-	if *id == "" || !validID.MatchString(*id) {
-		fmt.Fprintln(stderr, "bulwark: tools: --server-id is required and must match", validID)
+	if !validServerID(*id) {
+		fmt.Fprintln(stderr, "bulwark: tools: --server-id is required, must match", validID, "and must not be . or .. or end in .observed")
 		return 2
 	}
 	// AC-16: the same state_dir checks as wrap, refusing any group- or world-writable entry.
