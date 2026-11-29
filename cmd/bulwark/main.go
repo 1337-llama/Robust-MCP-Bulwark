@@ -177,7 +177,7 @@ func wrap(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail("%v", err)
 	}
-	defer srv.Close()
+	defer func() { cancel(); srv.Close() }() // stop pins.Watch before its audit file closes
 	code, err := proxy.Run(ctx, srv.Options, argv, stdin, stdout, stderr)
 	if err != nil {
 		fmt.Fprintln(stderr, "bulwark:", err)
