@@ -61,7 +61,8 @@ type conn struct {
 // client's (client is the client's id, restored on the response).
 type pend struct {
 	ch     chan *jsonrpc.Message
-	client *jsonrpc.Value
+	client *jsonrpc.Value // the client's id
+	token  string         // the request's progressToken (serialized), if any
 }
 
 func (c *conn) add(p *pend) string {
@@ -87,6 +88,17 @@ func (c *conn) write(b []byte) error {
 	defer c.mu.Unlock()
 	_, err := c.in.Write(append(b, '\n'))
 	return err
+}
+
+func (c *conn) holdsClientRequest() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, p := range c.pending {
+		if p.client != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *conn) isAlive() bool {
@@ -130,7 +142,11 @@ type router struct {
 	snapOrder []string            // oldest first, at most maxSnapshots (AC-6)
 	snapBytes int                 // at most maxSnapshotBytes, except for the newest
 	resIndex  map[string][]string // URI -> servers that listed it (AC-11); nil until listed
-	tmplIndex []tmplOwner         // every server's templates; nil until listed
+
+	flightMu  sync.Mutex
+	flight    map[string]*flight // client request id -> where it went (AC-14)
+	progress  map[string]*conn   // progressToken -> the server holding its request
+	tmplIndex []tmplOwner        // every server's templates; nil until listed
 }
 
 // Run serves the client on stdin and stdout until stdin closes. It returns 0,
@@ -145,7 +161,7 @@ func Run(ctx context.Context, o Options, stdin io.Reader, stdout io.Writer) (int
 	if o.Timeout == 0 {
 		o.Timeout = 10 * time.Second
 	}
-	r := &router{o: o, out: stdout, snaps: map[string]*snapshot{}}
+	r := &router{o: o, out: stdout, snaps: map[string]*snapshot{}, flight: map[string]*flight{}, progress: map[string]*conn{}}
 	ids := make([]string, 0, len(o.Upstreams))
 	for _, u := range o.Upstreams {
 		ids = append(ids, u.ID)
@@ -220,9 +236,17 @@ func (r *router) upstreamLoop(c *conn, out io.Reader) {
 				default:
 				}
 			default:
+				r.done(p)
 				r.toClient(jsonrpc.Serialize(with(m.Root, map[string]*jsonrpc.Value{"id": p.client})))
 			}
+			continue
 		}
+		if m.Kind == jsonrpc.Notification {
+			r.fromServer(c, m)
+			continue
+		}
+		// 2026-07-28: a server must not send requests on stdio (its pipeline already refuses them).
+		r.audit(audit.Record{Event: "protocol_violation", Direction: "s2c", Method: m.Method, Reason: "server request", Detail: map[string]any{"server_id": c.id}})
 	}
 }
 
@@ -282,6 +306,12 @@ func (r *router) fromClient(line []byte) {
 		default:
 			r.refuse(m, jsonrpc.CodeMethodNotFound, "Method not found")
 		}
+	case jsonrpc.Notification:
+		if m.Method == "notifications/cancelled" {
+			r.cancel(m)
+			return
+		}
+		r.audit(audit.Record{Event: "route_refused", Direction: "c2s", Method: m.Method, Reason: "not routed"})
 	default: // AC-13: a client notification or response is never routed
 		r.audit(audit.Record{Event: "route_refused", Direction: "c2s", Method: m.Method, Reason: "not routed"})
 	}

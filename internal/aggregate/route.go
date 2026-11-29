@@ -81,14 +81,105 @@ func (r *router) byID(id string) *conn {
 	return nil
 }
 
+type flight struct {
+	c  *conn
+	up string // the upstream id
+	p  *pend
+}
+
 // forward sends a client request to one server with an id of the router's
-// own; the response is mapped back to the client's id (AC-14).
+// own; the response is mapped back to the client's id. Its progressToken
+// goes to that server only (AC-14).
 func (r *router) forward(c *conn, m *jsonrpc.Message, params *jsonrpc.Value) {
-	id := c.add(&pend{client: m.ID})
+	ck := key(m.ID)
+	p := &pend{client: m.ID}
+	if t := params.Get("_meta").Get("progressToken"); t != nil {
+		p.token = key(t)
+	}
+	r.flightMu.Lock()
+	_, dup := r.flight[ck]
+	if !dup {
+		r.flight[ck] = &flight{c: c, p: p}
+		if p.token != "" {
+			r.progress[p.token] = c
+		}
+	}
+	r.flightMu.Unlock()
+	if dup {
+		r.refuse(m, jsonrpc.CodeInvalid, "Request id already in use")
+		return
+	}
+	id := c.add(p)
+	r.flightMu.Lock()
+	r.flight[ck].up = id
+	r.flightMu.Unlock()
 	line := jsonrpc.Serialize(with(m.Root, map[string]*jsonrpc.Value{"id": {Kind: jsonrpc.Number, Num: id}, "params": params}))
 	if err := c.write(line); err != nil {
 		c.take(id)
+		r.done(p)
 		r.toClient(jsonrpc.ErrorResponse(m.ID, jsonrpc.CodeInternal, "server "+c.id+" unavailable", nil))
+	}
+}
+
+// done forgets a client request that got its response or was cancelled.
+func (r *router) done(p *pend) {
+	r.flightMu.Lock()
+	defer r.flightMu.Unlock()
+	if f := r.flight[key(p.client)]; f != nil && f.p == p {
+		delete(r.flight, key(p.client))
+	}
+	if p.token != "" {
+		delete(r.progress, p.token)
+	}
+}
+
+// cancel sends a client's notifications/cancelled only to the server holding
+// that request, with the router's id for it; a late response is dropped (AC-14).
+func (r *router) cancel(m *jsonrpc.Message) {
+	params := m.Root.Get("params")
+	rid := params.Get("requestId")
+	r.flightMu.Lock()
+	var f *flight
+	if rid != nil {
+		f = r.flight[key(rid)]
+	}
+	r.flightMu.Unlock()
+	if f == nil || f.up == "" {
+		r.audit(audit.Record{Event: "route_refused", Direction: "c2s", Method: m.Method, Reason: "no such request"})
+		return
+	}
+	f.c.take(f.up)
+	r.done(f.p)
+	f.c.write(jsonrpc.Serialize(with(m.Root, map[string]*jsonrpc.Value{"params": with(params, map[string]*jsonrpc.Value{"requestId": {Kind: jsonrpc.Number, Num: f.up}})})))
+}
+
+// fromServer handles a server's notification outside a listen stream (AC-14).
+func (r *router) fromServer(c *conn, m *jsonrpc.Message) {
+	drop := func(reason string) {
+		r.audit(audit.Record{Event: "route_refused", Direction: "s2c", Method: m.Method, Reason: reason, Detail: map[string]any{"server_id": c.id}})
+	}
+	switch m.Method {
+	case "notifications/progress":
+		t := m.Root.Get("params").Get("progressToken")
+		r.flightMu.Lock()
+		owner := (*conn)(nil)
+		if t != nil {
+			owner = r.progress[key(t)]
+		}
+		r.flightMu.Unlock()
+		if owner != c {
+			drop("aggregate:foreign_progress")
+			return
+		}
+		r.toClient(jsonrpc.Serialize(m.Root))
+	case "notifications/message": // deprecated; only while the server holds a client request
+		if !c.holdsClientRequest() {
+			drop("aggregate:log_outside_request")
+			return
+		}
+		r.toClient(jsonrpc.Serialize(m.Root))
+	default: // listen notifications: spec 009 T9
+		drop("not routed")
 	}
 }
 
