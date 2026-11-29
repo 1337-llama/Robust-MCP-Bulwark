@@ -84,6 +84,8 @@ func tools(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		obs:  registry.ObservedStore{Path: filepath.Join(*stateDir, "pins", *id+".observed.json")}}
 	if cfg, err := config.Load(*cfgPath); err == nil {
 		e.roles = cfg.Servers[*id].ArgRoles
+	} else if _, serr := os.Stat(*cfgPath); serr == nil {
+		fmt.Fprintln(stderr, "bulwark: tools: warning: configuration not read, so argument roles are not shown:", termsafe.String(err.Error()))
 	}
 	name := ""
 	if len(rest) > 0 {
@@ -220,6 +222,9 @@ func (e *toolsEnv) row(kind, name string, pin *registry.Pin, obs *registry.Obser
 func needsReview(r Row) bool { return r.State != "approved" && r.State != "not-seen" }
 
 func (e *toolsEnv) list(asJSON bool) (int, error) {
+	if _, err := os.Stat(e.obs.Path); errors.Is(err, os.ErrNotExist) {
+		return 0, fmt.Errorf("no observation yet for %s: run the server through bulwark wrap first", e.id) // a check must not pass before the gateway ran
+	}
 	f, o, err := e.load()
 	if err != nil {
 		return 0, err
@@ -284,14 +289,14 @@ func (e *toolsEnv) unknownRoles(tool string, obs *registry.ObservedItem) []strin
 	return out
 }
 
-// asciiJSON escapes every non-ASCII code point as \uXXXX. Non-ASCII occurs
+// asciiJSON escapes DEL and every non-ASCII code point as \uXXXX. Non-ASCII occurs
 // only inside JSON strings, so the result is the same JSON, and no hidden or
 // bidi character reaches a terminal (AC-7). encoding/json already escapes Cc.
 func asciiJSON(b []byte) string {
 	var sb strings.Builder
 	for _, r := range string(b) {
 		switch {
-		case r < 0x80:
+		case r < 0x7f:
 			sb.WriteRune(r)
 		case r > 0xFFFF:
 			r -= 0x10000
@@ -447,7 +452,11 @@ func (e *toolsEnv) approve(name string, metadata, command bool, fp string, all b
 		} else {
 			e.diff(name, metadata, false)
 		}
-		want := short(item)[:8]
+		want := short(item)
+		if len(want) < 8 {
+			return fmt.Errorf("%w: the observed fingerprint %q is malformed", errRefused, termsafe.String(item))
+		}
+		want = want[:8]
 		fmt.Fprintf(e.err, "Type %s (the first 8 hex digits of the fingerprint) to approve: ", want)
 		tty, err := openTTY()
 		if err != nil {
@@ -497,14 +506,14 @@ var isTerminal = func(r io.Reader) bool {
 
 func (e *toolsEnv) approveOne(name string, metadata, command bool, fp string) error {
 	var detail map[string]any
-	err := e.pins.UpdateThen(func(f *registry.File) error {
+	err := e.audited(func(f *registry.File) error {
 		o, err := e.obs.Load() // reloaded under the pin-store lock (plan.md step 2)
 		if err != nil {
 			return err
 		}
 		detail, err = applyApproval(f, o, name, metadata, command, fp, time.Now())
 		return err
-	}, func() error { return e.record(detail) })
+	}, &detail)
 	if err == nil {
 		fmt.Fprintf(e.out, "approved %s (%s)\n", describe(name, metadata, command), fp)
 	}
@@ -606,6 +615,10 @@ func (e *toolsEnv) approveAll(file string) error {
 		if (r.State != "pending" && r.State != "changed") || r.Kind == "command" || want[r.Kind+"\x00"+r.Name] != r.Observed || r.Observed == "" {
 			continue
 		}
+		if r.MaxSeverity == "high" { // never accept a high finding in bulk (cf. spec 004 AC-12)
+			fmt.Fprintf(e.err, "skipped %s %s: it has a high finding; review it with tools diff and approve it on its own\n", r.Kind, termsafe.String(r.Name))
+			continue
+		}
 		name := r.Name
 		if r.Kind == "metadata" {
 			name = ""
@@ -624,7 +637,7 @@ func (e *toolsEnv) reject(name string, metadata bool) error {
 		return fmt.Errorf("%w: name exactly one of TOOL or --metadata", flag.ErrHelp)
 	}
 	var detail map[string]any
-	err := e.pins.UpdateThen(func(f *registry.File) error {
+	err := e.audited(func(f *registry.File) error {
 		if f.SchemaVersion == 0 {
 			f.SchemaVersion = 1
 		}
@@ -651,9 +664,30 @@ func (e *toolsEnv) reject(name string, metadata bool) error {
 		}
 		detail = map[string]any{"action": "reject", "item": item, "old": old, "new": old, "findings_accepted": 0}
 		return nil
-	}, func() error { return e.record(detail) })
+	}, &detail)
 	if err == nil {
 		fmt.Fprintf(e.out, "rejected %s\n", describe(name, metadata, false))
+	}
+	return err
+}
+
+// audited applies fn under the pin-store lock and writes the audit record
+// before saving: if the record can't be written, nothing changes. If the save
+// fails after the record, a second record says so (AC-14).
+func (e *toolsEnv) audited(fn func(*registry.File) error, detail *map[string]any) error {
+	recorded := false
+	err := e.pins.UpdateThen(fn, func() error {
+		if err := e.record(*detail); err != nil {
+			return fmt.Errorf("audit record not written, nothing changed: %w", err)
+		}
+		recorded = true
+		return nil
+	})
+	if err != nil && recorded {
+		failed := map[string]any{"action": (*detail)["action"].(string) + "_failed", "item": (*detail)["item"], "error": err.Error()}
+		if rerr := e.record(failed); rerr != nil {
+			fmt.Fprintln(e.err, "bulwark: tools: also failed to record the failure:", rerr)
+		}
 	}
 	return err
 }

@@ -226,15 +226,57 @@ func TestToolsPermissions(t *testing.T) {
 
 // Verifies: FR-029 (spec 005 AC-7: --json output stays valid JSON and carries no raw hidden characters)
 func TestASCIIJSON(t *testing.T) {
-	b, _ := json.Marshal(map[string]string{"n": "a\u202eb\U000E0041\x1b"})
+	b, _ := json.Marshal(map[string]string{"n": "a\u202eb\U000E0041\x1b\x7f"})
 	out := asciiJSON(b)
 	var back map[string]string
-	if err := json.Unmarshal([]byte(out), &back); err != nil || back["n"] != "a\u202eb\U000E0041\x1b" {
+	if err := json.Unmarshal([]byte(out), &back); err != nil || back["n"] != "a\u202eb\U000E0041\x1b\x7f" {
 		t.Fatalf("%s: %v", out, err)
 	}
 	for _, r := range out {
 		if r > 0x7e || r < 0x20 {
 			t.Fatalf("non-printable %U in %s", r, out)
 		}
+	}
+}
+
+// Verifies: FR-021 (spec 005 AC-14: no approval takes effect without its audit record)
+func TestToolsApproveNeedsAudit(t *testing.T) {
+	f := newFixture(t)
+	f.observe(t, map[string]string{"a": toolA})
+	os.MkdirAll(filepath.Join(f.dir, "audit"), 0o700)
+	os.WriteFile(filepath.Join(f.dir, "audit", "s"), []byte("not a directory"), 0o600) // the record can't be written
+	before, _ := os.ReadFile(f.pins.Path)
+	if code, _, errs := f.run(t, "approve", "a", "--fingerprint", fpOf(t, toolA)); code != 1 || !strings.Contains(errs, "nothing changed") {
+		t.Fatalf("approve without audit: %d %s", code, errs)
+	}
+	if code, _, _ := f.run(t, "reject", "a"); code != 1 {
+		t.Fatal("reject without audit")
+	}
+	if after, _ := os.ReadFile(f.pins.Path); string(after) != string(before) {
+		t.Fatal("the pins file changed without an audit record")
+	}
+}
+
+// Verifies: FR-021 (spec 005 AC-11: --all never accepts a high finding)
+func TestToolsAllSkipsHigh(t *testing.T) {
+	f := newFixture(t)
+	f.observe(t, map[string]string{"a": toolA})
+	f.obs.Update(func(o *registry.Observed) error {
+		o.Tools["a"].Findings = []registry.ObservedFinding{{Analyzer: "text.imperative", Rule: "r", Severity: "high", Location: "/description"}}
+		return nil
+	})
+	_, js, _ := f.run(t, "list", "--json")
+	file := filepath.Join(f.dir, "fps.json")
+	os.WriteFile(file, []byte(js), 0o600)
+	if code, out, errs := f.run(t, "approve", "--all", "--fingerprints", file); code != 0 || !strings.Contains(out, "approved 0 items") || !strings.Contains(errs, "high finding") {
+		t.Fatalf("%d %s %s", code, out, errs)
+	}
+}
+
+// Verifies: FR-021 (spec 005 AC-5: tools list is not a passing check before anything was observed)
+func TestToolsListNoObservation(t *testing.T) {
+	f := newFixture(t)
+	if code, _, errs := f.run(t, "list"); code != 1 || !strings.Contains(errs, "no observation yet") {
+		t.Fatalf("%d %s", code, errs)
 	}
 }

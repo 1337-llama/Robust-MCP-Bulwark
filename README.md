@@ -102,6 +102,7 @@ bulwark tools approve --server-id fs read_file --fingerprint sha256:<from the di
 The diff shows exactly what changed since the last approval, with analyzer findings, and ends with the approve command for what it showed. An approval covers only that fingerprint: if the server changes the tool again, the approval is refused. A running gateway picks it up within about a second. Every server-supplied string is printed with control and hidden characters escaped.
 
 ## Limitations
+- **The `tools` CLI is not a human gate.** `tools approve --fingerprint` works for any process running as you. Don't let the agent run `bulwark tools` or reach Bulwark's state directory: give the agent's shell tools a separate user or a container.
 - The analyzers are patterns. A rephrased attack can slip past them; pinning and policy don't depend on detection. Unicode variation selectors (U+FE00–U+FE0F, U+E0100–U+E01EF) are not flagged.
 - **Bulwark is not a sandbox.** A malicious stdio server is local code running as you: it can read files or use the network directly, without going through MCP (AR-1). Run untrusted servers in a container, for example `bulwark wrap -- docker run -i --rm --network none <image>`, and keep Bulwark's state directory out of any directory mounted into it (AR-2).
 - **Bulwark adds no request timeout.** A server that never answers can stall its client, with or without Bulwark.

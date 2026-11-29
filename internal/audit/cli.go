@@ -3,6 +3,7 @@ package audit
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -27,6 +28,8 @@ func Append(path, keyPath string, now func() time.Time, r Record) error {
 			var last Record
 			if json.Unmarshal(sc.Bytes(), &last) == nil {
 				prev, seq = last.Hash, last.Seq
+			} else {
+				fmt.Fprintf(os.Stderr, "bulwark: warning: %s has an unreadable line after record %d; audit verify will report the chain broken there\n", path, seq)
 			}
 		}
 		f.Close()

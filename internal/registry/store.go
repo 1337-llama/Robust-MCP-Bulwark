@@ -66,9 +66,10 @@ func (s Store) Load() (*File, error) {
 // (temp file + rename, mode 0600), so concurrent writers never lose updates.
 func (s Store) Update(fn func(*File) error) error { return s.UpdateThen(fn, nil) }
 
-// UpdateThen is Update, then runs after (if not nil) while the lock is still
-// held: the CLI appends its audit record there (spec 005 AC-14).
-func (s Store) UpdateThen(fn func(*File) error, after func() error) error {
+// UpdateThen is Update with a hook that runs under the lock after fn and
+// before the save. An error from before aborts the save: the CLI writes its
+// audit record there, so no approval takes effect without one (spec 005 AC-14).
+func (s Store) UpdateThen(fn func(*File) error, before func() error) error {
 	if err := os.MkdirAll(filepath.Dir(s.Path), 0o700); err != nil {
 		return err
 	}
@@ -88,13 +89,12 @@ func (s Store) UpdateThen(fn func(*File) error, after func() error) error {
 	if err != nil {
 		return err
 	}
-	if err := writeAtomic(s.Path, append(b, '\n')); err != nil {
-		return err
+	if before != nil {
+		if err := before(); err != nil {
+			return err
+		}
 	}
-	if after != nil {
-		return after()
-	}
-	return nil
+	return writeAtomic(s.Path, append(b, '\n'))
 }
 
 // writeAtomic writes b to path through a synced temp file and a rename, mode 0600.
