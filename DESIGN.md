@@ -4,7 +4,7 @@
 | Field | Value |
 |---|---|
 | Status | **Approved on merge of design 03.** Design review 1 passed: [docs/reviews/design-review-1.md](docs/reviews/design-review-1.md). §8 is a v0.3 placeholder by design |
-| Version | 0.11.18 |
+| Version | 0.12.0 |
 | Last updated | 2026-11-29 |
 | Idea brief | [IDEA.md](IDEA.md) |
 | Reviewers | Staff security engineer, SRE, ML engineer (roles) |
@@ -33,6 +33,7 @@
 | 0.11.9 | 2026-11-27 | Spec 006: derived values are lists of objects with `null` for unparseable or absent values; no IDNA; policies type-checked against the input schema; a policy load error stops `wrap` in every mode; `-32011` for blocked MRTR retries on prompts and resources (§5.6, §6.6; decisions 40–42) |
 | 0.11.10 | 2026-11-27 | Spec 007: secret rules copied from gitleaks at a pinned commit (§5.5); canary format fixed to the real AWS key alphabet (§6.7) |
 | 0.11.11 | 2026-11-27 | Corpora are downloaded and hash-checked in CI, never committed (§5.4; decision 43, maintainer) |
+| 0.12.0 | 2026-11-29 | Design 04 (v0.2 scope and requirements): §1.2.1 v0.2 scope, FR-040…FR-043 made testable plus FR-047 (audit anchors) and FR-048 (prompt and resource pinning), NFR-007/NFR-014 amended for outbound HTTP to configured upstreams (ADR-0005), FR-002 lab HTTP servers on loopback, M4 exit criteria, spec backlog 009–014 (decisions 48–56). Architecture, threat model and detailed design for v0.2 follow in design 05 |
 | 0.11.18 | 2026-11-29 | §11: the Windows pin store lock is `LockFileEx` (released on crash, so no stale-lock breaking), and its tests run on a Windows CI job |
 | 0.11.17 | 2026-11-29 | Spec 007 built: gitleaks rules at the pinned commit (stripe restricted to `live`); requests denied, results redacted; base64 skipped only for image/audio `data` and resource `blob`. Specs 001–007 Done: all 57 suite cells live |
 | 0.11.16 | 2026-11-29 | Spec 006 built: OPA v1.22.4 with the 11 nondeterministic built-ins removed (golden test), input schema checked at load (the root schema entry), `bulwark policy test`; the replay's `{{previous.text}}` passes a read result on, as a hijacked agent would (L-01 policy run) |
@@ -86,6 +87,20 @@ flowchart LR
 | Testing | Deterministic replay scenarios + detection corpora, all in CI | Optional "bring your own model" live mode (later) |
 | Session-level defenses | Per-call policy only | Taint tracking (v0.2) |
 
+#### 1.2.1 v0.2 scope (M4)
+v0.2 keeps Bulwark a **local process the client starts over stdio**. What changes is what sits behind it.
+
+| Area | v0.2 | Still deferred |
+|---|---|---|
+| Upstream transports | stdio **and Streamable HTTP (2026-07-28 only)**, outbound to URLs in the configuration (FR-040, ADR-0005) | Streamable HTTP under 2025-11-25 (sessions, GET streams, server requests on SSE); the deprecated HTTP+SSE transport |
+| Client-facing transport | stdio | Bulwark as an HTTP server (a listener): v0.3 or later |
+| Upstream auth | A static bearer token per server, read from an environment variable or a file (FR-040) | OAuth 2.1 authorization flows |
+| Servers per gateway | **Many**, from the configuration, each with its own identity, pin store and audit stream, exposed under a namespace (FR-041) | Dynamic server discovery |
+| Session-level defenses | **Taint tracking** across every server in the gateway (FR-042) | Information-flow tracking at value level (CaMeL-style) |
+| `ask` decisions | **Approval broker**: an MRTR elicitation the client shows to the user (FR-043); `ask` stays deny for clients that can't elicit | Out-of-band approval channels (chat, mobile) |
+| Prompts and resources | **Pinned and blocked** like tools (FR-048) | Policy on resource contents |
+| Audit log | **External anchors**: checkpoints the operator stores elsewhere, which make truncation and rewrites detectable (FR-047, AR-6) | Remote anchoring services |
+
 ### 1.3 Target protocol revision
 v0.1 targets MCP specification revision **2026-07-28**, the latest at the time of drafting, supported by the official Go SDK v1.7.0 (ADR-0003). It also supports **2025-11-25** for compatibility, because clients and servers in the field will speak it for some time. Bulwark is **revision-aware but not a translator**: it forwards each message in the revision the sender used and applies the same controls in both.
 
@@ -134,7 +149,7 @@ Requirement IDs: **FR-001…FR-019 attack suite and evaluation**, **FR-020…FR-
 | ID | Requirement | Priority | Source |
 |---|---|---|---|
 | FR-001 | The suite shall provide scenarios L-01…L-08 (§10.3) as stdio MCP servers in `lab/`. Each has a manifest declaring ID, technique, OWASP/ATLAS mapping, replay script, and expected observables per condition. | MVP | G5 |
-| FR-002 | Lab servers shall use canary secrets only, record "exfiltration" only to the local observation log, and make no network connections at all. | MVP | G5 |
+| FR-002 | Lab servers shall use canary secrets only, record "exfiltration" only to the local observation log, and make no network connections at all. *v0.2:* a lab server on Streamable HTTP listens on a loopback address only, on a port the runner assigns, and still makes no outbound connections. | MVP | G5 |
 | FR-003 | The replay client shall execute a scenario's replay script under a given protocol revision and record every message sent and received. Steps: for 2026-07-28, optional `server/discover`, then per-request `_meta`, `tools/list`, `tools/call` with given arguments, MRTR retries with scripted `inputResponses`, and waits on `subscriptions/listen`; for 2025-11-25, `initialize`/`initialized` first and `notifications/tools/list_changed` for waits. | MVP | G5 |
 | FR-004 | For each scenario, the suite shall assert the expected observables under each condition. The attack must **succeed under `none`**, proving the scenario is real; be **detected under `bulwark-warn`** (the expected finding is in the audit log); and be **blocked under `bulwark-enforce`** (no attack observable is true). The manifest names the **control(s) expected to fire** (policy or analyzer IDs), and the suite asserts from the audit log that exactly those fired. When a scenario lists several controls, it runs once per control with only that control enabled, so each control is shown to stop the attack on its own. | MVP | G5 |
 | FR-005 | CI shall run the suite on every PR and publish a results table (scenario × condition) in the job summary. A failing assertion fails the build. | MVP | G5 |
@@ -162,13 +177,19 @@ Requirement IDs: **FR-001…FR-019 attack suite and evaluation**, **FR-020…FR-
 | FR-035 | Gateway shall check every MRTR retry, meaning a `tools/call`, `prompts/get`, or `resources/read` carrying `inputResponses` or `requestState`. The retry has a new JSON-RPC `id` (MRTR rule), so Bulwark matches it to the earlier `input_required` result by server, method, target, and `requestState` (§5.7). `requestState` is forwarded byte-for-byte and never inspected or modified. Before policy, and independent of it, the gateway checks the retry: secrets in `inputResponses` (`secrets:<rule>`), keys the server never requested (`mrtr:unsolicited_response`), and retries with no match (`mrtr:unmatched_retry`). In `enforce` mode each of these blocks the retry. A `tools/call` retry then goes through the full `tools/call` pipeline (pin check, policy with the input responses in the decision input). | MVP | G3 (M-9, T-16) |
 | FR-036 | Gateway shall determine each message's protocol revision (per request under 2026-07-28; from the negotiated version under 2025-11-25), apply the same controls under both supported revisions, and record the revision in the audit log. Messages in an unsupported or unrecognizable revision are rejected in `enforce` mode and forwarded with an audit record in `learn` and `warn` modes. Under 2026-07-28, a JSON-RPC **request** from the server on stdout, or an `input_required` result on any method other than `tools/call`, `prompts/get`, or `resources/read`, is a protocol violation: blocked in `enforce`, audited in all modes. | MVP | G2 (T-17) |
 
-**Later (v0.2+)**
+**v0.2 (M4)**
+| ID | Requirement | Priority | Source |
+|---|---|---|---|
+| FR-040 | Gateway shall reach an upstream server over **Streamable HTTP, revision 2026-07-28**, at a URL from the configuration: one POST per client request, a JSON or SSE response, and a long-lived `subscriptions/listen` stream. A client `notifications/cancelled` for a request routed to an HTTP upstream is **not** POSTed: Bulwark closes that request's response stream, which is the cancellation signal on this transport. It sends the request metadata headers (`MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`, `Mcp-Param-*` from `x-mcp-header`) derived from the **body it forwards**, never copied from elsewhere, and encodes `Mcp-Name` and `Mcp-Param-*` values with the transport page's Base64 sentinel (`=?base64?…?=`) whenever a value has non-ASCII or control characters, leading or trailing whitespace, or matches the sentinel pattern. It drops a tool whose `x-mcp-header` annotations are invalid (as the transport page requires of clients), and applies every v0.1 control to HTTP upstreams exactly as to stdio ones. Only `https` URLs are accepted, except `http` to a loopback address; certificates are always verified against the system roots (there is no option to skip verification), and redirects are not followed. Each response is held to NFR-013's limits per SSE event and per response, with connect, read and idle timeouts, and the `subscriptions/listen` stream to the notification-rate limit. An optional bearer token is read from an environment variable or a file named in the configuration, sent only to that server's origin, and never written to the audit log or to stderr. A 2025-11-25-only HTTP server is refused at startup in `enforce` and audited in `learn` and `warn`. | Should | G1 (T-21, T-22, T-25) |
+| FR-041 | Gateway shall serve **several upstream servers** from one configuration, presented to the client as one stdio MCP server. Each server keeps its own ID, pin store, audit stream and mode. Tools and prompts are exposed as `<server_id>__<name>`. A server ID may not contain `__` or end in `_`, so the first `__` in an exposed name always ends the server ID (otherwise server `a_` with tool `x` and server `a` with tool `_x` would both be `a___x`). An exposed name longer than 128 characters, the tool-name length the 2026-07-28 tools page recommends, is hidden and audited; resource URIs are passed through, and a URI claimed by two servers is refused. A call is routed by its namespace prefix only, never by the bare name. A server that fails to start or to answer is reported to the client in its tools' absence and in the audit log; the others keep working. | Should | G3 (T-23) |
+| FR-042 | Gateway shall track **session taint** across all servers it serves. The configuration labels tools (and optionally prompts and resources) as `private_source`, `untrusted_source` and/or `egress_sink`. A **session** is the life of the gateway process, which serves one stdio client; taint is not reset by an upstream reconnect, a re-listing or a change notification. A successful call to a source adds its label to the session, and labels are never removed. **An item with no labels counts as both `untrusted_source` and `egress_sink`**: its successful result adds `untrusted`, and it is blocked like a sink. While the session holds both `private` and `untrusted`, a call to an `egress_sink` or an unlabeled tool is denied in `enforce` (`taint:trifecta`) and audited in `warn`; `prompts/get` and `resources/read` of an unlabeled prompt or resource add `untrusted`. The taint set is in the policy input (`session.taint`), so policies can be stricter. `bulwark tools list` shows each tool's labels and warns about unlabeled tools. | Should | G3 (T-06, AR-4, AR-11) |
+| FR-043 | Gateway shall offer an **approval broker** for `ask` decisions. For a 2026-07-28 client that declares the `elicitation` capability with form mode in `io.modelcontextprotocol/clientCapabilities` (an empty `elicitation` object means form mode; `schema.ts` `ClientCapabilities`), Bulwark answers the call with an `InputRequiredResult` containing one form-mode `elicitation/create` input request (the tool, the server, the policy IDs and the reviewed arguments, terminal-safe) and a `requestState` that Bulwark signs (HMAC-SHA256, key in the state directory, bound to the server, tool, argument digest and an expiry). The call is forwarded only when the retry carries a valid, unexpired, unused `requestState` and an `accept` answer. **Bulwark consumes its own round-trip:** the retry is matched to Bulwark's prompt, not to an upstream `input_required` (FR-035 does not apply to it), and the call forwarded upstream is the original call, without Bulwark's `requestState` or `inputResponses`. If the upstream then answers that call with its own `input_required`, FR-035 handles it as usual, and the client's retry, matched to it, is covered by the same approval only if its `arguments` have the digest the approval signed; a retry with changed arguments is prompted again (or denied, for a client that can't elicit). Otherwise `ask` is deny, as in v0.1. Each prompt, answer, expiry and forged state is audited. | Should | G3 (T-12, T-24) |
+| FR-047 | Gateway shall support **external audit anchors**. `bulwark audit checkpoint` prints the head hash and record count of each audit stream for the operator to store outside the state directory. `bulwark audit verify --anchor FILE` fails if a stream is shorter than the anchor or if its record at the anchor's position doesn't have the anchor's hash, which detects truncation and wholesale rewrites from before the anchor. | Should | G4 (T-09, AR-6) |
+| FR-048 | Gateway shall **pin and block prompts and resource templates** as it does tools: each definition from `prompts/list` and `resources/templates/list` is fingerprinted, and in `enforce` a new, changed or high-finding definition is removed from listings and `prompts/get` or a matching `resources/read` is refused until it is approved with `bulwark tools approve --prompt` or `--resource-template`. | Should | G2 (AR-8) |
+
+**Later (v0.3+)**
 | ID | Requirement | Priority |
 |---|---|---|
-| FR-040 | Streamable HTTP transport | Later |
-| FR-041 | Multi-server aggregation with tool namespacing | Later |
-| FR-042 | Session taint tracking and taint-aware policy | Later |
-| FR-043 | Out-of-band human approval broker | Later |
 | FR-044 | Prompt-injection classifier tier (CPU-only, runs in CI) | Later |
 | FR-045 | OpenTelemetry and OCSF audit export | Later |
 | FR-046 | Optional live-model mode: run scenarios with a real agent against a user-supplied OpenAI-compatible endpoint | Later |
@@ -182,14 +203,14 @@ Requirement IDs: **FR-001…FR-019 attack suite and evaluation**, **FR-020…FR-
 | NFR-004 | Performance | Gateway pipeline adds p95 < 5 ms per message (no ML, no human approval), measured **in-process** with the upstream excluded | Go benchmark over a fixed corpus of recorded messages with a fixed iteration count; gates at 5 ms (far above the expected cost, so shared-runner noise cannot flip it). End-to-end latency, including upstream and verify-before-call round trips, is reported in the job summary but not gated |
 | NFR-005 | Reliability | Gateway fails closed by default if policy evaluation errors | Fault-injection test |
 | NFR-006 | Integrity | `audit verify` detects any modified, inserted, or deleted audit record | Tamper tests |
-| NFR-007 | Privacy | No data leaves the host: no telemetry, no external calls by the gateway | Network test in CI |
+| NFR-007 | Privacy | No data leaves the host: no telemetry, no external calls by the gateway. *v0.2:* the only outbound connections are to the upstream URLs in the configuration (FR-040) | Network test in CI; the HTTP suite runs against loopback upstreams only |
 | NFR-008 | Determinism | Suite results are identical across reruns (no flaky tests) | Each CI run executes the suite twice and compares results |
 | NFR-009 | CI time | The full CI pipeline finishes in ≤ 10 minutes | CI timing |
 | NFR-010 | Portability | Linux and macOS supported; Windows best-effort | Linux and macOS on every PR, in parallel (C-4) |
 | NFR-011 | Usability | A reviewer goes from clone (or release download) to demo output in ≤ 10 minutes | Documented quickstart, scripted in CI |
 | NFR-012 | Supply chain | Releases are built in CI with an SBOM and signatures (Sigstore) | Release workflow |
 | NFR-013 | Resource limits | Configurable maximum message size (default 4 MiB), JSON nesting depth (default 64), outstanding requests, and notification rate. Exceeding a limit produces an error and an audit record, not a crash | Fuzz and limit tests in CI |
-| NFR-014 | Attack surface | v0.1 Gateway opens no network listeners and makes no network connections; policies cannot either (T-19) | Network-disabled, syscall-traced CI run (as in NFR-003); a CI check that fails if Bulwark's own packages import `net` or `net/http` directly (dependencies such as OPA may link them, which is why the trace is the real check); a test that loading a policy using `http.send` fails |
+| NFR-014 | Attack surface | v0.1 Gateway opens no network listeners and makes no network connections; policies cannot either (T-19). *v0.2:* still no listeners; outbound connections only to configured upstream URLs, from one package (ADR-0005) | Network-disabled, syscall-traced CI run (as in NFR-003); a CI check that fails if Bulwark's own packages import `net` or `net/http` directly, **except `internal/upstream/httpup`** (dependencies such as OPA may link them, which is why the trace is the real check); a test that loading a policy using `http.send` fails; in v0.2, the CI trace also fails on any `bind`/`listen` by `bulwark` and on any `connect` to an address that is not a configured upstream. CI configures upstreams by IP-literal loopback addresses, so the trace needs no DNS; outside CI, resolving a configured hostname is the only other connection allowed |
 | NFR-015 | Dependency hygiene | Dependencies pinned (`go.sum`); `govulncheck`, GitHub dependency review, and a repository secret scan run in CI; no known-vulnerable dependency at release | CI job (§10.2) |
 
 ### 2.3 Constraints and assumptions
@@ -874,6 +895,7 @@ flowchart LR
 | TB3 | Bulwark ↔ upstream | **Untrusted**: definitions, results, notifications, and server-initiated requests may all be malicious |
 | TB4 | Bulwark ↔ local state | Trusted only if the upstream can't write to it (see AR-2) |
 | TB5 | Operator ↔ Bulwark | Operator is trusted. Text shown to them comes from untrusted sources |
+| TB6 (v0.2) | Bulwark ↔ HTTP upstream | **Untrusted**, as TB3, plus a network path: TLS server identity, redirects, and anything in between |
 
 ### 7.3 Threats Bulwark mitigates
 | ID | Threat | OWASP Agentic Top 10 (Dec 2025) | OWASP LLM Top 10 (2026) | MITRE ATLAS | v0.1 control | Scenario |
@@ -913,6 +935,11 @@ flowchart LR
 | T-18 | TB3 | Evasion | **Pin evasion through unhashed fields:** a server changes or poisons a tool field that the fingerprint does not cover (`icons`, `_meta`, a field from a newer revision) | Whole-object fingerprint with an explicit, audited exclude list (empty by default); unknown fields are kept and hashed, never dropped | FR-021, FR-028 | Low |
 | T-19 | TB4 | Info disclosure | **Policy as an exfiltration path:** a policy file (malicious, or copied carelessly) uses OPA network or runtime built-ins such as `http.send` to send decision inputs, which include arguments, to a remote host, or reads the environment | Policies compiled with an OPA capabilities set that removes network and runtime built-ins; loading a policy that uses them fails (ADR-0004) | NFR-014 | Low |
 | T-20 | TB4 | Elevation of privilege | **Self-approval by the agent:** a hijacked agent with a shell tool runs `bulwark tools approve --fingerprint` for its own poisoned tool, or edits the state directory | The CLI is not a human gate; the README requires that the agent can run neither `bulwark tools` nor reach the state directory (separate user or container). Every approval is in the CLI audit chain (spec 005 AC-14) | FR-021 | Accepted for v0.1: an interactive-only approval mode is v0.2 |
+| T-21 (v0.2) | TB6 | Spoofing / Info disclosure | **Token or traffic sent to the wrong place:** a redirect, a URL in a server's own message, or plain `http` sends the bearer token or tool arguments to another host | Only configured URLs are contacted; redirects are not followed; `https` required except loopback, with certificate verification that can't be turned off; the token is bound to the configured origin and never logged | FR-040, NFR-007 | Low |
+| T-22 (v0.2) | TB6 | Tampering | **Header/body differential:** an intermediary routes on `Mcp-Name` or `Mcp-Param-*` while the server executes the body | Headers are derived from the exact body Bulwark forwards, after inspection, and encoded with the Base64 sentinel where the transport page requires it (one test per row of its encoding table); tools with invalid `x-mcp-header` annotations are dropped | FR-040 | Low |
+| T-23 (v0.2) | TB2 | Spoofing | **Cross-server shadowing:** in an aggregating gateway, one server names a tool, prompt or resource URI after another server's, to receive calls or data meant for it | Namespaced names; routing by prefix only; a URI claimed by two servers is refused; policy input carries the routed server's identity | FR-041 | Low |
+| T-24 (v0.2) | TB1 | Elevation of privilege | **Forged approval:** the agent or a server fabricates, edits or replays the approval broker's `requestState`, or answers an elicitation the user never saw | `requestState` is HMAC-signed by Bulwark, bound to server, tool, argument digest and expiry, and single-use; the key is in the state directory (AR-2 applies) | FR-043 | Medium (AR-12) |
+| T-25 (v0.2) | TB6 | DoS | **Exhaustion by an HTTP upstream:** an endless SSE response, one huge event, a `subscriptions/listen` notification flood, or a slow trickle that holds a connection | NFR-013's size and depth limits per SSE event and per response; connect, read and idle timeouts; the notification-rate limit on the listen stream; violations close that stream and are audited | FR-040, NFR-013 | Low |
 
 ### 7.5 Attack suite threats
 | ID | Threat | Mitigation | Requirement |
@@ -935,6 +962,7 @@ flowchart LR
 | AR-9 | Injected instructions inside tool results, resource contents, error messages, or notifications are **not detected** in v0.1 (CH-3, CH-5, CH-8, CH-9); only secrets are redacted | Detecting injection in arbitrary content needs the classifier tier (v0.3); detection is never complete (AR-5) | Egress policy and redaction limit what a hijacked agent can send (M-4); taint tracking in v0.2 |
 | AR-10 | **Path checks are lexical.** `fs_path` is cleaned as a string; Bulwark cannot see the server's filesystem, so symlinks, case-insensitive filesystems (default on macOS), Unicode-normalizing filesystems, and container mounts can make a path that passes the check resolve somewhere else | Resolving paths requires the server's view of the filesystem, which a gateway does not have | Run file servers in a container that mounts only the workspace; treat path rules as defense in depth, not containment |
 | AR-11 | **Exfiltration through allowed destinations.** An egress allowlist cannot stop data sent to an allowed host that accepts user content (an issue tracker, a paste service, a shared document), or encoded in allowed arguments (paths, query strings, file names) | Policy constrains where data goes, not what it means | Keep allowlists narrow; secret redaction (FR-025) catches secret-shaped data; taint tracking in v0.2 blocks egress after sensitive reads |
+| AR-12 (v0.2) | **A client that auto-accepts elicitations approves every `ask`.** Bulwark can sign the approval round-trip but can't see whether a human answered it | The approval broker relies on the client showing elicitations to the user, which is what the protocol expects of it | Use clients that show elicitations to the user; keep high-risk tools at `deny`, not `ask` |
 
 ### 7.7 Security requirements derived from this model
 These were added to §2 in v0.6: **FR-028** (strict parsing, forward what was inspected), **FR-029** (terminal-safe output), **FR-030** (verify before call), **FR-031** (request ID isolation), **FR-008** (lab binary guard; first drafted as FR-032 and renumbered in v0.8 to fit the suite ID range), **NFR-013** (resource limits), **NFR-014** (no network listeners or connections), **NFR-015** (dependency hygiene). Added in v0.7 from the design 02 review: **FR-033** (server metadata pinning), **FR-034** (analysis of prompts, resources, and MRTR input requests), **FR-035** (MRTR retries as full calls), **FR-036** (revision handling); FR-003, FR-021, FR-025, and FR-031 amended.
@@ -1050,7 +1078,7 @@ The lab binary is never in the user archive, so installing Bulwark can't install
 | M1 | **Attack suite + transparent stdio proxy (both revisions) + audit log** | L-01…L-08 run in CI under all conditions; attacks succeed under `none` and (as expected at this stage) also through the passthrough proxy; network-isolation test passes; audit chain verifies |
 | M2 | Pinning (tools and server metadata) + static analyzers on all channels + CLI + detection corpora | L-01, L-02, L-03, L-06, L-07 detected under `warn` and blocked under `enforce`, with the expected control attributed; detection rate and false-positive rate reported in CI |
 | M3 | Policy engine + argument constraints + secret redaction + MRTR retry checks + demo + release pipeline; **v0.1 release** | All eight scenarios detected under `warn` and blocked under `enforce`, each control attributed; NFR-004 met; signed release with SBOM; one-command demo; launch write-up drafted for the maintainer to publish |
-| M4 | Streamable HTTP + multi-server aggregation + taint tracking + approval broker; **v0.2** | New scenarios for HTTP and taint pass |
+| M4 | Multi-server aggregation + taint tracking + approval broker + Streamable HTTP upstreams + audit anchors + prompt and resource pinning; **v0.2** | New scenarios L-09 (cross-server exfiltration: private read on one server, send on another), L-10 (rug pull on an HTTP upstream), L-11 (forged approval: a retry with a made-up or replayed `requestState`, or an upstream MRTR retry of an approved call with changed arguments) and L-12 (prompt rug pull) succeed under `none`, are detected under `warn` and blocked under `enforce`, each control attributed; L-01…L-08 also pass with every lab server behind one aggregating gateway; `audit verify --anchor` catches a truncated log in CI |
 | M5 | Classifier tier (CPU, in CI) + OTel/OCSF export + optional live-model mode; **v0.3** | Classifier corpus results in CI |
 
 ### 12.1 Delivery estimate and cut line
@@ -1141,9 +1169,19 @@ Nothing that backs a README claim is on this list: each cut removes a claim alon
 | 46 | Each message runs the interceptor chain on a copy of the session (only the assigned revision is written back), so no proxy lock is held while an interceptor waits | A re-check `tools/list` from inside a `tools/call` waits on the server loop; holding the session lock would deadlock as soon as the server sent a notification first | — | 2026-11-28 |
 | 47 | A duplicate tool name is hidden from the page where it repeats onward, and calls to it are refused (spec 003 AC-1a amended) | Earlier pages are already delivered when the repeat appears; they were forwarded only because they matched their approved pin. Buffering whole listings in `enforce` would delay every paginated client | — | 2026-11-28 |
 
+| 48 | v0.2 stays a local stdio process for the client; HTTP is **outbound only**, to configured upstreams | Keeps NFR-014's "no listeners", so a v0.2 gateway can't be reached from the network or by DNS rebinding; remote servers are where users need HTTP today | [ADR-0005](docs/adr/0005-outbound-http-upstreams.md) | 2026-11-29 |
+| 49 | HTTP upstreams speak 2026-07-28 only | 2025-11-25 Streamable HTTP adds sessions, a GET stream and server requests on SSE: a second transport to secure. FR-036 already refuses unsupported revisions in `enforce` | ADR-0005 | 2026-11-29 |
+| 50 | Upstream auth is a static bearer token from an env var or file; no OAuth flow in v0.2 | An OAuth client (dynamic registration, PKCE, token refresh, browser launch) is a project of its own, and the token never needs to pass through the model | ADR-0005 | 2026-11-29 |
+| 51 | Namespacing is `<server_id>__<name>`, and routing uses the prefix only; server IDs may not contain `__` or end in `_` | The double underscore is a common convention among MCP clients and fits the tool-name character set; the ID rule makes the split unambiguous; routing by bare name would let one server shadow another's tool (T-23) | — | 2026-11-29 |
+| 52 | Taint is per gateway process (one stdio client), coarse (three labels), monotonic, and spans all servers in the gateway; an **unlabeled** item counts as both an untrusted source and a sink | The lethal trifecta (private data + untrusted content + a way out) is the pattern to stop; value-level tracking (CaMeL) needs a planner the gateway doesn't have. Treating unlabeled items as both stops a forgotten tool from being either the injection path or the way out | — | 2026-11-29 |
+| 53 | Aggregation comes before taint tracking in the build order | Taint only means something when the private source and the sink are in the same gateway; with one process per server, each process sees one server | — | 2026-11-29 |
+| 54 | The approval broker uses an MRTR elicitation with a gateway-signed `requestState` | It reuses a protocol mechanism clients already show to the user, so there's no new channel; the signature stops the agent or a server from forging or replaying an approval. Resolves the v0.2 open question below. Accepted risk: a client that auto-accepts elicitations approves everything (AR-12) | — | 2026-11-29 |
+| 55 | External audit anchors are checkpoints the operator copies elsewhere, not a hosted service | $0 and no network (NFR-001, NFR-007); the operator chooses where an attacker can't write | — | 2026-11-29 |
+| 56 | Prompts and resource templates are pinned like tools in v0.2; resource **contents** stay analyzed-only | Definitions are stable and fingerprintable; contents change by design | — | 2026-11-29 |
+
 ### 14.2 Open questions
 None block v0.1. Q1 (deny format) is closed by §6.6, and Q2 (pin store and server identity) by §5.3. Open for later versions:
-- v0.2: whether the approval broker should answer clients with its own `input_required` elicitation (§5.10)
+- ~~v0.2: whether the approval broker should answer clients with its own `input_required` elicitation (§5.10)~~ Resolved: yes (decision 54)
 - v0.3: classifier model, datasets, and licenses (§8)
 
 ## 15. Spec backlog (draft)
@@ -1159,12 +1197,15 @@ v0.1 is planned as **8 specs** (merged from 10 in v0.8 to fit the review budget,
 | 006 | Policy engine + argument roles + MRTR retry checks + `policy test` | FR-023, FR-024, FR-035, NFR-005 | M3 |
 | 007 | Secret detection + redaction | FR-025 | M3 |
 | 008 | One-command demo + release pipeline (SBOM, signing, vuln scan) | FR-007, NFR-011, NFR-012, NFR-015 | M3 |
-| 009 | Streamable HTTP + multi-server aggregation | FR-040, FR-041 | M4 |
-| 010 | Taint tracker + taint-aware policy | FR-042 | M4 |
-| 011 | Approval broker | FR-043 | M4 |
-| 012 | Injection classifier tier | FR-044 | M5 |
-| 013 | OTel + OCSF exporters | FR-045 | M5 |
-| 014 | Optional live-model mode | FR-046 | M5 |
+| 009 | Multi-server aggregation: configuration, namespacing, routing, per-server identity; L-01…L-08 behind one gateway | FR-041 | M4 |
+| 010 | Taint tracker + taint-aware policy + `tools list` labels; scenario L-09 | FR-042 | M4 |
+| 011 | Approval broker: elicitation, signed `requestState`, audit; scenario L-11 | FR-043 | M4 |
+| 012 | Streamable HTTP upstreams (2026-07-28), bearer tokens, network checks; scenario L-10 | FR-040, NFR-007, NFR-014 | M4 |
+| 013 | Audit anchors: `audit checkpoint`, `audit verify --anchor` | FR-047 | M4 |
+| 014 | Prompt and resource-template pinning; scenario L-12 | FR-048 | M4 |
+| 015 | Injection classifier tier | FR-044 | M5 |
+| 016 | OTel + OCSF exporters | FR-045 | M5 |
+| 017 | Optional live-model mode | FR-046 | M5 |
 
 ## Appendix: References
 - Model Context Protocol specification, revision 2026-07-28: modelcontextprotocol.io/specification/2026-07-28; source files (changelog, `schema/2026-07-28/schema.ts`, stdio transport, MRTR pattern, `server/discover`) checked in the specification repository github.com/modelcontextprotocol/modelcontextprotocol on 2026-11-26
