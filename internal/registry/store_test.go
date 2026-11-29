@@ -85,3 +85,35 @@ func TestStaleTempCleared(t *testing.T) {
 		t.Fatal("another store's temp file was removed")
 	}
 }
+
+// Verifies: FR-021 (spec 003 AC-6: the lock is exclusive, and a lock file left by a
+// crashed process blocks nobody, so there is no stale lock to break and no race in breaking it)
+func TestLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.json.lock")
+	os.WriteFile(path, nil, 0o600) // left by a crashed holder a moment ago
+	start := time.Now()
+	unlock, err := lock(path)
+	if err != nil || time.Since(start) > time.Second {
+		t.Fatalf("a leftover lock file blocked: %v after %v", err, time.Since(start))
+	}
+	got := make(chan func())
+	go func() {
+		u, err := lock(path)
+		if err != nil {
+			t.Error(err)
+		}
+		got <- u
+	}()
+	select {
+	case <-got:
+		t.Fatal("a second holder took a held lock")
+	case <-time.After(200 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case u := <-got:
+		u()
+	case <-time.After(5 * time.Second):
+		t.Fatal("the lock was not handed over after unlock")
+	}
+}
