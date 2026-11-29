@@ -59,7 +59,7 @@ The analyzers are scored on [MCPTox](https://github.com/zhiqiangwang4/MCPTox-Ben
 | Clean tools flagged (≥ medium; recorded, not hidden) | 3.2 % (5/156) | 1.4–7.3 % | ≤ 2 % |
 | Clean tools hidden (high finding) | 0 % (0/156) | 0–2.4 % | — |
 
-All five clean-tool flags are `schema.side_channel` warnings on parameters named like `context` or `notes`. They are recorded and never hide a tool. `schema.side_channel` detection isn't measured, because MCPTox gives no schemas for its poisoned tools. No corpus text is stored here: CI downloads the pinned files and checks their hashes ([NOTICE](NOTICE)).
+These false-positive figures come from MCPTox's clean tools only. One known case they don't show: an honest dependency hint that names another tool ("You must call `list_tables` first") counts as a cross-reference plus an instruction, which is high, so `enforce` hides that tool until you approve it; the approval records the finding as accepted. A tool named like a common word (`query`, `read`) can also match other tools' text. All five clean-tool flags are `schema.side_channel` warnings on parameters named like `context` or `notes`. They are recorded and never hide a tool. `schema.side_channel` detection isn't measured, because MCPTox gives no schemas for its poisoned tools. No corpus text is stored here: CI downloads the pinned files and checks their hashes ([NOTICE](NOTICE)).
 
 ## Try it (from source)
 

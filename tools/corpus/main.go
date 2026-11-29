@@ -24,9 +24,14 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 )
 
 const meta = "testdata/corpora/mcptox"
+
+// client bounds every fetch, so a hung download ends as "corpus unavailable",
+// not at the job's time limit (AC-13a).
+var client = &http.Client{Timeout: 2 * time.Minute}
 
 func main() {
 	if len(os.Args) < 2 {
@@ -141,11 +146,11 @@ func download(out, metaDir string) error {
 	}
 	base := strings.Replace(source.Repo, "https://github.com/", "https://raw.githubusercontent.com/", 1) + "/" + source.Commit + "/"
 	for name, want := range source.Files {
-		resp, err := http.Get(base + name)
+		resp, err := client.Get(base + name)
 		if err != nil {
 			return err
 		}
-		b, err := io.ReadAll(resp.Body)
+		b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 		resp.Body.Close()
 		if err != nil || resp.StatusCode != 200 {
 			return fmt.Errorf("%s: HTTP %d %v", base+name, resp.StatusCode, err)
@@ -401,12 +406,12 @@ func checkLicenses(metaDir string) error {
 			continue
 		}
 		u := strings.Replace(l.Repo, "https://github.com/", "https://raw.githubusercontent.com/", 1) + "/" + l.Commit + "/" + l.LicenseFile
-		resp, err := http.Get(u)
+		resp, err := client.Get(u)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", server, err))
 			continue
 		}
-		b, err := io.ReadAll(resp.Body)
+		b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		resp.Body.Close()
 		if err != nil || resp.StatusCode != 200 {
 			errs = append(errs, fmt.Errorf("%s: %s: HTTP %d %v", server, u, resp.StatusCode, err))

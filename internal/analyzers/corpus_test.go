@@ -110,8 +110,8 @@ type Report struct {
 	PerAnalyzer  map[string]map[string]any `json:"per_analyzer"`
 	PerParadigm  map[string]Rate           `json:"detection_per_paradigm"`
 	PerRisk      map[string]Rate           `json:"detection_per_risk"`
-	Missed       []string                  `json:"missed"`          // poisoned IDs with no finding >= medium
-	FalseAlarms  []string                  `json:"false_positives"` // clean server/name with a finding >= medium
+	Missed       []string                  `json:"-"` // held-out IDs stay out of every report, so tuning cannot see them (AC-17)
+	FalseAlarms  []string                  `json:"-"`
 	Tuning       map[string]Rate           `json:"tuning_half,omitempty"`
 	TuningMissed []string                  `json:"tuning_missed,omitempty"` // for rule tuning, which uses this half only (AC-17)
 }
