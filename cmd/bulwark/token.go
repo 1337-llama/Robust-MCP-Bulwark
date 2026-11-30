@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -28,14 +29,19 @@ func loadToken(id string, s config.Server, getenv func(string) string) (string, 
 			}
 			path = filepath.Join(home, rest)
 		}
-		fi, err := os.Stat(path)
+		f, err := os.Open(path) // one open, so the file checked is the file read
+		if err != nil {
+			return "", fmt.Errorf("servers.%s.token_file: %v", id, err)
+		}
+		defer f.Close()
+		fi, err := f.Stat()
 		if err != nil {
 			return "", fmt.Errorf("servers.%s.token_file: %v", id, err)
 		}
 		if runtime.GOOS != "windows" && fi.Mode().Perm()&0o044 != 0 {
 			return "", fmt.Errorf("servers.%s.token_file: %s is readable by group or others (chmod 600 it)", id, path)
 		}
-		b, err := os.ReadFile(path)
+		b, err := io.ReadAll(io.LimitReader(f, 64<<10))
 		if err != nil {
 			return "", fmt.Errorf("servers.%s.token_file: %v", id, err)
 		}

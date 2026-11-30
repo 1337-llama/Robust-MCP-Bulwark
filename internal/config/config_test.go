@@ -199,7 +199,7 @@ servers:
 		"no host":           "https:///mcp",
 		"opaque":            "https:mcp.example.com",
 		"relative":          "mcp.example.com/mcp",
-		"upper-case scheme": "HTTP://192.0.2.1/mcp",
+		"public, upper case": "HTTP://192.0.2.1/mcp",
 	} {
 		if _, err := Parse([]byte("version: 1\nservers: {s: {url: \"" + url + "\"}}\n")); err == nil {
 			t.Errorf("%s (%s): accepted", name, url)
