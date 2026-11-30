@@ -26,6 +26,7 @@ import (
 	"github.com/1337-llama/robust-mcp-bulwark/internal/proxy"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/registry"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/state"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/taint"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/termsafe"
 )
 
@@ -176,7 +177,7 @@ func wrap(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	srv, err := newServer(ctx, cfg, id, effective, *stateDir, argv, digest, cfgDigest, stderr)
+	srv, err := newServer(ctx, cfg, id, effective, *stateDir, argv, digest, cfgDigest, stderr, &taint.Set{})
 	if err != nil {
 		return fail("%v", err)
 	}

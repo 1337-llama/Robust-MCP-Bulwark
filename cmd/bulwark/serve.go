@@ -21,6 +21,7 @@ import (
 	"github.com/1337-llama/robust-mcp-bulwark/internal/config"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/proxy"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/state"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/taint"
 )
 
 // serveID is FR-041's rule: the first "__" in a tool name ends the server ID,
@@ -134,6 +135,7 @@ func serve(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}()
 	var ups []aggregate.Upstream
+	tset := &taint.Set{} // one taint set for every server (spec 010 AC-3)
 	for _, id := range ids {
 		s := cfg.Servers[id]
 		mode := s.Mode
@@ -144,7 +146,7 @@ func serve(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if err != nil {
 			return fail("servers.%s: %v", id, err)
 		}
-		srv, err := newServer(ctx, cfg, id, mode, *stateDir, s.Command, digest, cfgDigest, stderr)
+		srv, err := newServer(ctx, cfg, id, mode, *stateDir, s.Command, digest, cfgDigest, stderr, tset)
 		if err != nil {
 			return fail("servers.%s: %v", id, err)
 		}

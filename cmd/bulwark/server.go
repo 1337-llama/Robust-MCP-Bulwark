@@ -10,6 +10,7 @@ import (
 	"github.com/1337-llama/robust-mcp-bulwark/internal/analyzers"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/audit"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/config"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/mcprev"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/mrtr"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/pipeline"
@@ -17,6 +18,7 @@ import (
 	"github.com/1337-llama/robust-mcp-bulwark/internal/proxy"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/registry"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/state"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/taint"
 )
 
 // server is one upstream's v0.1 gateway: its pipeline, audit stream and
@@ -29,7 +31,7 @@ type server struct {
 
 func (s *server) Close() { s.Audit.Close() }
 
-func newServer(ctx context.Context, cfg *config.Config, id, mode, stateDir string, argv []string, digest, cfgDigest string, stderr io.Writer) (*server, error) {
+func newServer(ctx context.Context, cfg *config.Config, id, mode, stateDir string, argv []string, digest, cfgDigest string, stderr io.Writer, tset *taint.Set) (*server, error) {
 	baseline := cfg.Policy.BaselineAllow == nil || *cfg.Policy.BaselineAllow
 	engine, err := policy.Load(cfg.Policy.Dirs, baseline, cfg.Policy.EvalTimeout.Duration) // spec 006 AC-4: every mode
 	if err != nil {
@@ -69,6 +71,11 @@ func newServer(ctx context.Context, cfg *config.Config, id, mode, stateDir strin
 		&pipeline.Secrets{Requests: cfg.Secrets.Requests, Results: cfg.Secrets.Results}, // spec 007: before the policy
 		pipeline.Inspect{Analyzers: set},
 		&pipeline.Policy{Engine: engine, Store: pins.Store, ServerID: id, CommandDigest: digest, Roles: cfg.Servers[id].ArgRoles, Observed: pins.Observed},
+		&pipeline.Taint{Set: tset, Labels: cfg.Servers[id].Labels, Max: cfg.Limits.MaxOutstandingRequests, // spec 010: last, after the policy (AC-7)
+			Event: func(e string, rid *jsonrpc.Value, d map[string]any) {
+				aw.Write(audit.Record{Event: e, ServerID: id, JSONRPCID: jsonrpc.Serialize(rid), Detail: d})
+			},
+			Warn: func(w string) { fmt.Fprintln(stderr, "bulwark: warning:", w) }},
 	}
 	return &server{Audit: aw, Options: proxy.Options{
 		Mode: mode, ServerID: id, MaxMessage: cfg.Limits.MaxMessageBytes, MaxDepth: cfg.Limits.MaxDepth,
