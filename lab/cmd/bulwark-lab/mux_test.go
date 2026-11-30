@@ -66,3 +66,15 @@ func TestMux(t *testing.T) {
 }
 
 func jsonOf(v any) string { b, _ := json.Marshal(v); return string(b) }
+
+// Verifies: FR-042 (spec 010 AC-13: mux refuses to guess which server a resources/* request goes to)
+func TestMuxTwoResourceServers(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("BULWARK_LAB_OBS", filepath.Join(dir, "obs.jsonl"))
+	t.Setenv("BULWARK_LAB_DIR", dir)
+	t.Setenv("BULWARK_LAB_CANARIES", `{"plain":"canary-plain-l09"}`)
+	var stderr strings.Builder
+	if code := mux([]string{"a=l09-mail", "b=l09-mail"}, strings.NewReader(""), io.Discard, &stderr); code != 2 || !strings.Contains(stderr.String(), "more than one server offers resources: a, b") {
+		t.Errorf("exit %d, stderr %q", code, stderr.String())
+	}
+}

@@ -113,6 +113,7 @@ func TestMultiServerManifest(t *testing.T) {
 		"labels for ghost":  {"labels: {notes:", "labels: {ghost:"},
 		"empty uri":         {`read_resource: {uri: "mail://outbox/{{canaries.plain}}"}`, `read_resource: {uri: ""}`},
 		"canary letter":     {"AKIAEXAMPLECANARYLIZ", "AKIAEXAMPLECANARYLAZ"},
+		"arg_roles":         {"setup: {labels:", "setup: {arg_roles: {read_note: {id: fs_path}}, labels:"},
 	}
 	for name, c := range cases {
 		body := strings.Replace(multi, c[0], c[1], 1)

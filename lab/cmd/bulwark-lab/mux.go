@@ -71,6 +71,16 @@ func mux(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		res, _ := resp["result"].(map[string]any)
 		s.caps, _ = res["capabilities"].(map[string]any)
 	}
+	var withResources []string
+	for _, s := range m.servers {
+		if _, ok := s.caps["resources"]; ok {
+			withResources = append(withResources, s.id)
+		}
+	}
+	if len(withResources) > 1 { // resources/* is routed to one server, so it must be unambiguous
+		fmt.Fprintln(stderr, "bulwark-lab mux: more than one server offers resources:", strings.Join(withResources, ", "))
+		return 2
+	}
 	sc := bufio.NewScanner(stdin)
 	sc.Buffer(nil, 16<<20)
 	for sc.Scan() {

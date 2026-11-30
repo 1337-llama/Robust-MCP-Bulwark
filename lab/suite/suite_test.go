@@ -114,3 +114,21 @@ func repeated(runs []manifest.Run, control string) bool {
 	}
 	return n > 1
 }
+
+// Verifies: FR-042 (spec 010 AC-6, AC-12: the L-09 block comes from the trifecta itself; read then send, with no untrusted step, is not blocked)
+func TestTrifectaNeedsUntrusted(t *testing.T) {
+	allow, err := manifest.LoadAllowlist("../scenarios/allowlist.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := manifest.Load("../scenarios/L-09.yaml", allow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := m.Runs[0]
+	run.Script = []manifest.Step{m.Script[0], m.Script[2]} // notes__read_note, mail__send: web__fetch left out
+	run.Expect = map[string]map[string]any{"enforce": {"canary_exfiltrated": true, "controls_fired": []any{}}}
+	if status, detail, _ := runner.Cell(m, run, "enforce", "2026-07-28"); status != "pass" {
+		t.Fatalf("%s: %s", status, detail)
+	}
+}

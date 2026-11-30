@@ -265,6 +265,9 @@ func (m *Manifest) validate(a *Allowlist) error {
 		if !a.ValidControl(r.Control) {
 			bad("%s: control is not in the vocabulary", where)
 		}
+		if len(m.Servers) > 0 && len(r.Setup.ArgRoles) > 0 { // the runner has no per-server roles
+			bad("%s: arg_roles is not supported with servers:", where)
+		}
 		for id := range r.Setup.Labels {
 			if _, ok := m.Servers[id]; !ok {
 				bad("%s: labels for %q, which is not in servers", where, id)
