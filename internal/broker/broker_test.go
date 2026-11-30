@@ -123,11 +123,14 @@ func TestClockStepBack(t *testing.T) {
 	tok, _ := b.Mint("mail", "send", args, []string{"ask-send"})
 	start := c.t
 	b.Check(tok, "mail", "send", args, accept)
-	c.t = start.Add(200 * time.Second) // past the deadline: pruned
-	b.Check("bwk1.x.y", "mail", "send", args, accept)
+	c.t = start.Add(200 * time.Second) // past the deadline
+	b.Mint("mail", "send", args, nil)  // prunes
+	if n := b.kept(); n != 1 {
+		t.Fatalf("%d nonces kept, want only the new one", n)
+	}
 	c.t = start.Add(time.Second) // the clock steps back
-	if p, ctl := b.Check(tok, "mail", "send", args, accept); ctl == "" || p != nil {
-		t.Errorf("a used token came back: %v %q", p, ctl)
+	if p, ctl := b.Check(tok, "mail", "send", args, accept); ctl != "broker:expired" || p != nil {
+		t.Errorf("a used, pruned token after a clock step back: %v %q", p, ctl)
 	}
 }
 
@@ -146,9 +149,8 @@ func TestNonceUse(t *testing.T) {
 	}
 	expired, _ := b.Mint("mail", "send", args, nil)
 	c.t = c.t.Add(time.Hour)
-	b.Check(expired, "mail", "send", args, accept)    // expired: never marked used
-	b.Check("bwk1.x.y", "mail", "send", args, accept) // any check prunes
-	if n := b.kept(); n != 0 {
+	b.Check(expired, "mail", "send", args, accept) // expired: never marked used
+	if n := b.kept(); n != 0 {                     // the expired Check pruned every nonce
 		t.Errorf("%d nonces kept after their expiry", n)
 	}
 }

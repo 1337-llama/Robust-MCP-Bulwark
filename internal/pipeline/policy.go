@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/1337-llama/robust-mcp-bulwark/internal/broker"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/policy"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/registry"
@@ -20,6 +21,7 @@ type Policy struct {
 	Observed                *registry.ObservedStore      // the tools' current findings, as policy input
 	Taint                   *taint.Set                   // session.taint (spec 010 AC-9); nil: empty
 	Labels                  taint.Labels                 // tool.labels
+	Broker                  *broker.Broker               // nil: off, and an ask stays v0.1's deny (spec 011 AC-2)
 }
 
 func (*Policy) Name() string { return "policy" }
@@ -60,6 +62,10 @@ func (p *Policy) Handle(ctx context.Context, m *jsonrpc.Message, _ Direction, s 
 		s.Detail["policy_reason"] = dec.Reason // eval_error | timeout (AC-5)
 	}
 	if dec.Outcome == "allow" {
+		return Forward, m, nil, nil, nil
+	}
+	if dec.Outcome == "approval_required" && p.Broker != nil && eligible(m, s) {
+		s.Ask = dec.Ask // left to the broker's prompt, after the taint check (spec 011 AC-3)
 		return Forward, m, nil, nil, nil
 	}
 	if s.Mode != "enforce" { // warn, learn: forwarded, with the decision and controls recorded (AC-8)
