@@ -189,16 +189,16 @@ servers:
 		t.Errorf("six, lab: %+v %+v", s, c.Servers["lab"])
 	}
 	for name, url := range map[string]string{
-		"localhost":         "http://localhost:8080/mcp",
-		"public http":       "http://192.0.2.1/mcp",
-		"mapped loopback":   "http://[::ffff:127.0.0.1]/mcp",
-		"zone":              "http://[::1%25lo]/mcp",
-		"other scheme":      "ftp://mcp.example.com/mcp",
-		"user info":         "https://user:pw@mcp.example.com/mcp",
-		"fragment":          "https://mcp.example.com/mcp#top",
-		"no host":           "https:///mcp",
-		"opaque":            "https:mcp.example.com",
-		"relative":          "mcp.example.com/mcp",
+		"localhost":          "http://localhost:8080/mcp",
+		"public http":        "http://192.0.2.1/mcp",
+		"mapped loopback":    "http://[::ffff:127.0.0.1]/mcp",
+		"zone":               "http://[::1%25lo]/mcp",
+		"other scheme":       "ftp://mcp.example.com/mcp",
+		"user info":          "https://user:pw@mcp.example.com/mcp",
+		"fragment":           "https://mcp.example.com/mcp#top",
+		"no host":            "https:///mcp",
+		"opaque":             "https:mcp.example.com",
+		"relative":           "mcp.example.com/mcp",
 		"public, upper case": "HTTP://192.0.2.1/mcp",
 	} {
 		if _, err := Parse([]byte("version: 1\nservers: {s: {url: \"" + url + "\"}}\n")); err == nil {
