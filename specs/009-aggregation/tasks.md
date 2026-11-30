@@ -15,5 +15,5 @@ Each task takes under about an hour, is written test-first, and can be verified 
 - [x] **T11:** The `wrap` vs `serve` audit equivalence test. (AC-2)
 - [x] **T12:** Suite condition `serve-enforce`: name rewriting, bystanders, the bystander check, the `serve` column. (AC-18)
 - [x] **T13:** The NFR-004 benchmark with the router hop. (AC-19)
-- [ ] **T14:** README `bulwark serve` section with a tested example config. (AC-20)
+- [x] **T14:** README `bulwark serve` section with a tested example config. (AC-20)
 - [ ] **T15:** Demonstrate every acceptance criterion; set status to `Done`.
