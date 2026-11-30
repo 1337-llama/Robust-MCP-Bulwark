@@ -18,8 +18,9 @@ func ObservationSteps() []manifest.Step {
 	return []manifest.Step{{Discover: &struct{}{}}, {ListTools: &struct{}{}}}
 }
 
-// Config returns a configuration that enables only the run's control (plan.md table).
-func Config(control string, argRoles map[string]map[string]string, policyDir string) string {
+// Config returns a configuration that enables only the run's control (plan.md
+// table), with each server's own settings (arg_roles; command and mode for serve).
+func Config(control string, servers map[string]map[string]any, policyDir string) string {
 	analyzers, requests, mrtr := "[]", "audit", "audit"
 	switch kind, rest, _ := strings.Cut(control, ":"); kind {
 	case "analyzer":
@@ -33,8 +34,13 @@ func Config(control string, argRoles map[string]map[string]string, policyDir str
 	if policyDir != "" { // the run's rendered policy, and nothing else
 		out += "policy: {dirs: [" + strconv.Quote(policyDir) + "]}\n"
 	}
-	if len(argRoles) > 0 { // a run's roles go into its configuration (decision 39)
-		b, _ := json.Marshal(map[string]any{"lab": map[string]any{"arg_roles": argRoles}})
+	for id, e := range servers {
+		if len(e) == 0 {
+			delete(servers, id)
+		}
+	}
+	if len(servers) > 0 { // each server's own settings
+		b, _ := json.Marshal(servers)
 		out += "servers: " + string(b) + "\n" // JSON is YAML
 	}
 	return out

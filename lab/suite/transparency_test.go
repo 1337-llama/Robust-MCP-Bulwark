@@ -84,5 +84,5 @@ func playIn(t *testing.T, m *manifest.Manifest, steps []manifest.Step, rev strin
 		t.Fatal(err)
 	}
 	defer cleanup()
-	return runner.Play(m, steps, rev, wrapper, dir)
+	return runner.Play(m, steps, rev, append(wrapper, runner.lab(m)...), dir)
 }

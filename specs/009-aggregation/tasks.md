@@ -12,7 +12,7 @@ Each task takes under about an hour, is written test-first, and can be verified 
 - [x] **T8:** Request ID mapping, progress scoping, cancellation routing. (AC-14)
 - [x] **T9:** `subscriptions/listen`: filter split by owner, acknowledgment merge, forwarding rules and `aggregate:foreign_update`, snapshot invalidation, cancel and close. (AC-15a–e)
 - [x] **T10:** Down and up: discover timeout, restart backoff with an injected clock, `restart_limit`, `list_changed` to the client, listens re-opened. (AC-15f, AC-16)
-- [ ] **T11:** The `wrap` vs `serve` audit equivalence test. (AC-2)
+- [x] **T11:** The `wrap` vs `serve` audit equivalence test. (AC-2)
 - [ ] **T12:** Suite condition `serve-enforce`: name rewriting, bystanders, the bystander check, the `serve` column. (AC-18)
 - [ ] **T13:** The NFR-004 benchmark with the router hop. (AC-19)
 - [ ] **T14:** README `bulwark serve` section with a tested example config. (AC-20)
