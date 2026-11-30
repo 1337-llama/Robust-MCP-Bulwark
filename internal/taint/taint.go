@@ -47,6 +47,12 @@ func (l Labels) For(method, item string) (labels []string, unmatched bool) {
 	case "prompts/get":
 		labels = l.Prompts[item]
 	case "resources/read":
+		if len(l.Resources) > 0 && ambiguous(item) { // the server may resolve it to any of its patterns
+			for _, ls := range l.Resources {
+				labels = append(labels, ls...)
+			}
+			break
+		}
 		for p, ls := range l.Resources {
 			if Match(p, item) {
 				labels = append(labels, ls...)
@@ -60,6 +66,18 @@ func (l Labels) For(method, item string) (labels []string, unmatched bool) {
 	labels = slices.Clone(labels)
 	slices.Sort(labels)
 	return slices.Compact(labels), unmatched
+}
+
+// ambiguous reports a URI whose segments a server may resolve differently
+// from a plain split: dot segments, or an encoded "/", "." or "\\".
+func ambiguous(uri string) bool {
+	for _, s := range strings.Split(uri, "/") {
+		if s == "." || s == ".." {
+			return true
+		}
+	}
+	u := strings.ToLower(uri)
+	return strings.Contains(u, "%2f") || strings.Contains(u, "%2e") || strings.Contains(u, "%5c") || strings.Contains(uri, "\\")
 }
 
 // Match matches a URI against a pattern segment by segment (split on "/"),

@@ -56,8 +56,11 @@ func TestLabelsFor(t *testing.T) {
 		{"prompts/get", "brief", []string{UntrustedSource}, false},
 		{"prompts/get", "other", unlabeled, false},
 		{"resources/read", "notes://private/2026/q3.md", []string{PrivateSource}, false},
-		{"resources/read", "notes://private/shared.md", []string{PrivateSource, UntrustedSource}, false}, // the union
-		{"resources/read", "notes://public/2026/x.md", unlabeled, true},                                  // patterns exist, none match
+		{"resources/read", "notes://private/shared.md", []string{PrivateSource, UntrustedSource}, false},   // the union
+		{"resources/read", "notes://public/2026/x.md", unlabeled, true},                                    // patterns exist, none match
+		{"resources/read", "notes://public/../private/x", []string{PrivateSource, UntrustedSource}, false}, // dot segments: every pattern's labels
+		{"resources/read", "notes://public/a%2F..%2Fprivate", []string{PrivateSource, UntrustedSource}, false},
+		{"resources/read", "notes://x/./shared.md", []string{PrivateSource, UntrustedSource}, false},
 	} {
 		got, unmatched := l.For(c.method, c.item)
 		if !reflect.DeepEqual(got, c.want) || unmatched != c.unmatched {

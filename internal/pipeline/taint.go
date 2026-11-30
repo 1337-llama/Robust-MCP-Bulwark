@@ -73,7 +73,7 @@ func (x *Taint) Handle(_ context.Context, m *jsonrpc.Message, d Direction, s *Se
 }
 
 // track remembers a forwarded call until its response. If the map is full,
-// one entry goes: its response then counts as untrusted (fail safe).
+// one entry goes: its response then counts as private and untrusted (fail safe).
 func (x *Taint) track(m *jsonrpc.Message, item string, labels []string) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -96,8 +96,8 @@ func (x *Taint) grow(m *jsonrpc.Message, method string) {
 	p, ok := x.pending[idKey(m.ID)]
 	delete(x.pending, idKey(m.ID))
 	x.mu.Unlock()
-	if !ok { // unknown or evicted: assume the worst
-		p = pend{labels: []string{taint.UntrustedSource}}
+	if !ok { // unknown or evicted (a live call may have been dropped): assume the worst
+		p = pend{labels: []string{taint.PrivateSource, taint.UntrustedSource}}
 	}
 	for _, lt := range [][2]string{{taint.PrivateSource, taint.Private}, {taint.UntrustedSource, taint.Untrusted}} { // fixed order: records are deterministic
 		label, t := lt[0], lt[1]

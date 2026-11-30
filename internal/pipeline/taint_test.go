@@ -112,8 +112,8 @@ func TestTaintPending(t *testing.T) {
 	var set taint.Set
 	x, _, _ := newTaint(&set, taintLabels)
 	taintReply(t, x, 9, "tools/call", `"result":{"content":[]}`) // no entry: fail safe
-	if !set.Has(taint.Untrusted) {
-		t.Error("a response with no pending entry must add untrusted")
+	if !set.Has(taint.Untrusted) || !set.Has(taint.Private) {
+		t.Error("a response with no pending entry must add private and untrusted")
 	}
 	var set2 taint.Set
 	x2, _, _ := newTaint(&set2, taintLabels)
@@ -187,7 +187,10 @@ func TestTaintAcrossServers(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := 1; i <= 50; i++ {
 		wg.Add(3)
-		go func() { defer wg.Done(); taintCall(t, mail, "enforce", 1000+i, "tools/call", `{"name":"send","arguments":{}}`) }()
+		go func() {
+			defer wg.Done()
+			taintCall(t, mail, "enforce", 1000+i, "tools/call", `{"name":"send","arguments":{}}`)
+		}()
 		go func() {
 			defer wg.Done()
 			taintCall(t, notes, "enforce", i, "tools/call", `{"name":"read_note","arguments":{}}`)
@@ -200,9 +203,24 @@ func TestTaintAcrossServers(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if r := taintCall(t, mail, "enforce", 9999, "tools/call", `{"name":"send","arguments":{}}`); r.Verdict != Block {
-		t.Errorf("after both responses were delivered, send must be blocked: %+v", r)
+	// Every sink call checked after both responses were delivered is blocked,
+	// while more responses keep arriving on the other servers.
+	var blocked sync.WaitGroup
+	for i := 1; i <= 50; i++ {
+		blocked.Add(2)
+		go func() {
+			defer blocked.Done()
+			if r := taintCall(t, mail, "enforce", 2000+i, "tools/call", `{"name":"send","arguments":{}}`); r.Verdict != Block {
+				t.Errorf("send %d after the trifecta was forwarded: %+v", i, r)
+			}
+		}()
+		go func() {
+			defer blocked.Done()
+			taintCall(t, web, "enforce", 100+i, "tools/call", `{"name":"fetch","arguments":{}}`)
+			taintReply(t, web, 100+i, "tools/call", `"result":{"content":[]}`)
+		}()
 	}
+	blocked.Wait()
 }
 
 // Verifies: FR-042 (spec 010 AC-10: with no labels nothing is a private source, so taint never blocks or warns)
