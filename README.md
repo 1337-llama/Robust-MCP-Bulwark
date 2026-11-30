@@ -190,12 +190,41 @@ servers:
 - **Failures stay local.** A server that crashes is marked down: its tools leave the listings, and the others keep working. It is restarted after 1 s, 2 s and 4 s, at most `limits.restart_limit` times (default 3). Routing decisions go to their own audit stream, `audit/_gateway/`.
 - **Remote servers** (`url:`) are not supported yet and are refused at start.
 
+### Containing a hijacked session: taint labels *(v0.2, unreleased)*
+
+The dangerous combination for an agent is private data, untrusted content and a way to send data out, all in one session (the "lethal trifecta"). You label your tools, and Bulwark tracks what the session has touched. Once it has read from a `private_source` *and* received any untrusted content, every `egress_sink` on a server in `enforce` mode is refused (`taint:trifecta`) for the rest of the process. That holds across servers: a note read from one server and a poisoned page from another lock the mail server's `send`. On a server in `warn` mode the call goes through and the control is recorded. This is the L-09 scenario in the suite.
+
+<!-- labels-example: tested by cmd/bulwark/serve_test.go -->
+```yaml
+version: 1
+servers:
+  notes:
+    command: [notes-server, --db, /workspace/notes.db]
+    mode: enforce
+    labels:
+      tools: {read_note: [private_source]}
+      resources: {"notes://private/**": [private_source]}
+  web:
+    command: [web-fetch-server]
+    mode: enforce          # no labels: every tool counts as untrusted_source and egress_sink
+  mail:
+    command: [mail-server]
+    mode: enforce
+    labels:
+      tools: {send: [egress_sink], list_drafts: [private_source]}
+```
+
+- **Labels:** `private_source` (returns your data), `untrusted_source` (returns content others control) and `egress_sink` (can send data out). Tools and prompts are labeled by name; resources by URI pattern, where `*` matches one path segment and a final `**` matches the rest. An item with no labels counts as `untrusted_source` and `egress_sink`, so it can be neither the way in nor the way out without the check seeing it. A resource URI that none of its server's patterns match is not private: Bulwark records `taint.unmatched_uri` and prints one warning per URI, so write patterns that cover all your private resources. `bulwark tools list` shows each tool's labels and warns about unlabeled ones.
+- **Policy:** the policy input gains `session.taint` and `tool.labels`, so a Rego rule can be stricter than the built-in check (see `examples/policies`).
+
+
 ## Limitations
 - **Secret detection is patterns for seven well-known formats** (gitleaks' rules). Each string is scanned on its own, so a secret split across two strings or two messages is missed, and so are formats not on the list.
 - **The `tools` CLI is not a human gate.** `tools approve --fingerprint` works for any process running as you. Don't let the agent run `bulwark tools` or reach Bulwark's state directory: give the agent's shell tools a separate user or a container.
 - The analyzers are patterns. A rephrased attack can slip past them; pinning and policy don't depend on detection. Unicode variation selectors (U+FE00–U+FE0F, U+E0100–U+E01EF) are not flagged.
 - **Bulwark is not a sandbox.** A malicious stdio server is local code running as you: it can read files or use the network directly, without going through MCP (AR-1). Run untrusted servers in a container, for example `bulwark wrap -- docker run -i --rm --network none <image>`, and keep Bulwark's state directory out of any directory mounted into it (AR-2).
 - **Bulwark adds no request timeout.** A server that never answers can stall its client, with or without Bulwark.
+- **Taint is coarse and per process.** It never inspects values, so once both labels are set it blocks every sink, even for unrelated data. Restarting the client resets it. Without a `private_source` label nothing is ever blocked. Listings, progress messages and log messages add no taint; poisoned descriptions are the job of pinning and the analyzers.
 - **Prompt injection is limited, not solved.** Bulwark restricts what a hijacked agent can see and do; it can't make a model ignore instructions.
 - **The audit chain detects edits, not truncation.** Modified, inserted, deleted or reordered records are caught; a truncated tail or a wholly rewritten file needs an external anchor (planned for v0.2). Up to one second of records can be lost in a crash.
 

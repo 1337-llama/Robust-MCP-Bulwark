@@ -100,3 +100,34 @@ func TestReadmeServeExample(t *testing.T) {
 		t.Errorf("client config %q: %v", client, err)
 	}
 }
+
+// Verifies: FR-042 (spec 010 AC-15: the README's labels example is a valid configuration with the labels it describes)
+func TestReadmeLabelsExample(t *testing.T) {
+	b, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut(string(b), "<!-- labels-example: tested by cmd/bulwark/serve_test.go -->\n```yaml\n")
+	yaml, _, ok2 := strings.Cut(rest, "```")
+	if !ok || !ok2 {
+		t.Fatal("README labels example not found")
+	}
+	cfg, err := config.Parse([]byte(yaml))
+	if err != nil {
+		t.Fatalf("README config: %v", err)
+	}
+	got := func(id, method, item string) string {
+		l, _ := cfg.Servers[id].Labels.For(method, item)
+		return strings.Join(l, ",")
+	}
+	for _, c := range [][4]string{
+		{"notes", "tools/call", "read_note", "private_source"},
+		{"notes", "resources/read", "notes://private/2026/q3.md", "private_source"},
+		{"web", "tools/call", "fetch", "egress_sink,untrusted_source"},
+		{"mail", "tools/call", "send", "egress_sink"},
+	} {
+		if g := got(c[0], c[1], c[2]); g != c[3] {
+			t.Errorf("%s %s: labels %q, want %q", c[0], c[2], g, c[3])
+		}
+	}
+}
