@@ -33,7 +33,7 @@ flowchart LR
 | `internal/aggregate/listen.go` | New | `subscriptions/listen`: per-server filter split, acknowledgment merge, forwarding rules, cancel, close and re-open (AC-15) |
 | `internal/aggregate/upstream.go` | New | Per-server lifecycle: start, discover with timeout, down/up, restart backoff (AC-16, AC-17) |
 | `internal/aggregate/methods_test.go` | New | The 2026-07-28 method table test (AC-13) |
-| `internal/aggregate/bench_test.go` | New | NFR-004 gate with the router hop (AC-19) |
+| `internal/pipeline/bench_test.go` | Changed | NFR-004 gate with the router hop: pipeline p95 plus router round-trip p95 < 5 ms (AC-19) |
 | `lab/suite` | Changed | `serve-enforce` condition, name rewriting, bystander check, `serve` column (AC-18) |
 | `README.md` | Changed | `bulwark serve` section (AC-20) |
 
@@ -60,7 +60,7 @@ The router adds a small RFC 6570 Level 1 matcher in `internal/aggregate/uri.go` 
 | AC-15 | One test each for a–f: filter split with no URI leak, acknowledgment merge, forwarding and `aggregate:foreign_update`, snapshot drop, cancel and close, re-open on restart | `internal/aggregate/listen_test.go` |
 | AC-16, AC-17 | Fake upstream that exits; backoff with an injected clock; other server still answers; exit codes | `internal/aggregate/upstream_test.go`, `cmd/bulwark/serve_test.go` |
 | AC-18 | The suite's `serve-enforce` cells in CI | `lab/suite` |
-| AC-19 | Benchmark gate in CI (no `-race`) | `internal/aggregate/bench_test.go` |
+| AC-19 | Benchmark gate in CI (no `-race`) | `internal/pipeline/bench_test.go` |
 | AC-20 | The README `serve` example config is parsed by a test | `cmd/bulwark/serve_test.go` |
 
 ## Risks and mitigations

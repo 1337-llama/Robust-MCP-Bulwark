@@ -3,13 +3,16 @@ package pipeline
 import (
 	"bufio"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/1337-llama/robust-mcp-bulwark/internal/aggregate"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/analyzers"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/audit"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
@@ -107,7 +110,58 @@ func BenchmarkPipeline(b *testing.B) {
 	}
 }
 
-// Verifies: NFR-004 (spec 002 AC-31, spec 003 AC-21 with pinning, spec 004 AC-22 with analyzers, spec 006 AC-21 with policy, spec 007 AC-11 with secret scanning: p95 per message < 5 ms, in process, upstream excluded)
+// routerHops returns n round trips of a tools/call through bulwark serve's
+// router (spec 009 AC-19) to an in-process server that answers at once: the
+// router's work on the request and on its response, and the pipes between.
+func routerHops(t testing.TB, n int) []time.Duration {
+	up := aggregate.Upstream{ID: "s", Run: func(ctx context.Context, stdin io.Reader, stdout io.Writer) (int, error) {
+		br := bufio.NewReader(stdin)
+		for {
+			line, err := jsonrpc.ReadLine(br, 1<<20)
+			if err != nil {
+				return 0, nil
+			}
+			m, err := jsonrpc.Parse(line, 64)
+			if err != nil || m.Kind != jsonrpc.Request {
+				continue
+			}
+			result := `{"resultType":"complete","content":[{"type":"text","text":"ok"}]}`
+			if m.Method == "server/discover" {
+				result = `{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"ttlMs":0,"cacheScope":"public"}`
+			}
+			stdout.Write([]byte(`{"jsonrpc":"2.0","id":` + string(jsonrpc.Serialize(m.ID)) + `,"result":` + result + "}\n"))
+		}
+	}}
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	done := make(chan struct{})
+	go func() {
+		aggregate.Run(context.Background(), aggregate.Options{Upstreams: []aggregate.Upstream{up}, Audit: writer(t), Timeout: time.Second}, inR, outW)
+		outW.Close()
+		close(done)
+	}()
+	br := bufio.NewReader(outR)
+	samples := make([]time.Duration, 0, n)
+	for i := 0; i < n; i++ {
+		t0 := time.Now()
+		io.WriteString(inW, `{"jsonrpc":"2.0","id":`+strconv.Itoa(i)+`,"method":"tools/call","params":{"name":"s__read_file","arguments":{"path":"/workspace/a"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`+"\n")
+		line, err := jsonrpc.ReadLine(br, 1<<20)
+		if err != nil || !strings.Contains(string(line), `"id":`+strconv.Itoa(i)+`,`) {
+			t.Fatalf("router: %v %s", err, line)
+		}
+		samples = append(samples, time.Since(t0))
+	}
+	inW.Close()
+	<-done
+	return samples
+}
+
+func p95(samples []time.Duration) time.Duration {
+	sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
+	return samples[len(samples)*95/100]
+}
+
+// Verifies: NFR-004 (spec 002 AC-31, spec 003 AC-21 with pinning, spec 004 AC-22 with analyzers, spec 006 AC-21 with policy, spec 007 AC-11 with secret scanning, spec 009 AC-19 with the router hop: p95 per message < 5 ms, in process, upstream excluded)
 func TestLatencyGate(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the NFR-004 gate measures production builds; CI runs it without -race")
@@ -121,10 +175,11 @@ func TestLatencyGate(t *testing.T) {
 			samples = append(samples, time.Since(t0))
 		}
 	}
-	sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
-	p95 := samples[len(samples)*95/100]
-	t.Logf("p95 %v over %d messages", p95, len(samples))
-	if p95 >= 5*time.Millisecond {
-		t.Fatalf("p95 %v >= 5 ms (NFR-004)", p95)
+	// Under serve a message also crosses the router. The sum of the two p95s
+	// bounds the p95 of the sum, so gating it is conservative.
+	pipe, hop := p95(samples), p95(routerHops(t, 2000))
+	t.Logf("p95: pipeline %v over %d messages, router round trip %v, sum %v", pipe, len(samples), hop, pipe+hop)
+	if pipe+hop >= 5*time.Millisecond {
+		t.Fatalf("p95 %v + %v >= 5 ms (NFR-004)", pipe, hop)
 	}
 }
