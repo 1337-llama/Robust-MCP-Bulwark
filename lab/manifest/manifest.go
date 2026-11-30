@@ -50,6 +50,8 @@ type Call struct {
 	Arguments                map[string]any `yaml:"arguments"`
 	InputResponses           map[string]any `yaml:"input_responses"`
 	RequestStateFromPrevious bool           `yaml:"request_state_from_previous"`
+	RequestStateFromStep     int            `yaml:"request_state_from_step"` // the N-th call's requestState, from 1 (spec 011 AC-16)
+	RequestState             string         `yaml:"request_state"`           // a literal requestState
 }
 
 type Run struct {
@@ -257,6 +259,27 @@ func (m *Manifest) validate(a *Allowlist) error {
 			called = append(called, s.Call.Name)
 		}
 	}
+	for _, script := range append([][]Step{m.Script}, runScripts(m.Runs)...) {
+		k := 0 // calls so far, so request_state_from_step names an earlier one (spec 011 AC-16)
+		for _, s := range script {
+			if s.Call == nil {
+				continue
+			}
+			k++
+			c, n := s.Call, 0
+			for _, set := range []bool{c.RequestStateFromPrevious, c.RequestStateFromStep != 0, c.RequestState != ""} {
+				if set {
+					n++
+				}
+			}
+			if n > 1 {
+				bad("call %s: at most one of request_state, request_state_from_step and request_state_from_previous", c.Name)
+			}
+			if c.RequestStateFromStep < 0 || c.RequestStateFromStep >= k {
+				bad("call %s: request_state_from_step %d must name an earlier call (1 to %d)", c.Name, c.RequestStateFromStep, k-1)
+			}
+		}
+	}
 	if len(m.Script) == 0 || len(m.Runs) == 0 {
 		bad("script and runs are required")
 	}
@@ -319,4 +342,12 @@ func (m *Manifest) validate(a *Allowlist) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func runScripts(runs []Run) [][]Step {
+	var out [][]Step
+	for _, r := range runs {
+		out = append(out, r.Script)
+	}
+	return out
 }

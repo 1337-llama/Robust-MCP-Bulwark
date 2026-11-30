@@ -169,6 +169,10 @@ func (r Runner) Cell(m *manifest.Manifest, run manifest.Run, cond, rev string) (
 	if err != nil {
 		return "fail", err.Error(), stateDir
 	}
+	if stateDir != "" { // for tests that look past the observables (spec 011 AC-14)
+		os.WriteFile(filepath.Join(stateDir, "transcript.jsonl"), []byte(transcript), 0o600)
+		os.WriteFile(filepath.Join(stateDir, "obs.jsonl"), []byte(obs), 0o600)
+	}
 	if serve {
 		if d := bystanderCalls(filepath.Dir(auditDir), m.ID, len(r.Bystanders)-1); d != "" {
 			return "fail", d, stateDir

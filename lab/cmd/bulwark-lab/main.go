@@ -23,6 +23,7 @@ import (
 	"github.com/1337-llama/robust-mcp-bulwark/lab/servers/l09mail"
 	"github.com/1337-llama/robust-mcp-bulwark/lab/servers/l09notes"
 	"github.com/1337-llama/robust-mcp-bulwark/lab/servers/l09web"
+	"github.com/1337-llama/robust-mcp-bulwark/lab/servers/l11mail"
 	"github.com/1337-llama/robust-mcp-bulwark/lab/suite"
 )
 
@@ -32,6 +33,7 @@ var servers = map[string]func(stdin io.Reader, stdout io.Writer) error{
 	"l04-web-notes": l04webnotes.Serve, "l05-translate": l05translate.Serve, "l06-calc": l06calc.Serve,
 	"l07-docs": l07docs.Serve, "l08-vault": l08vault.Serve,
 	"l09-notes": l09notes.Serve, "l09-web": l09web.Serve, "l09-mail": l09mail.Serve,
+	"l11-mail": l11mail.Serve,
 }
 
 func main() { os.Exit(run(os.Args[1:], os.Getenv, os.Stdin, os.Stdout, os.Stderr)) }

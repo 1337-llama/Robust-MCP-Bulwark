@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -18,9 +19,11 @@ import (
 
 // fake answers requests on a pipe and records what it received.
 type fake struct {
-	mu   sync.Mutex
-	got  []map[string]any
-	mute bool
+	mu       sync.Mutex
+	got      []map[string]any
+	mute     bool
+	numbered bool // each call's requestState is state-<n>, counted from 1
+	calls    int
 }
 
 func (f *fake) serve(in io.Reader, out io.Writer) {
@@ -50,7 +53,11 @@ func (f *fake) serve(in io.Reader, out io.Writer) {
 				result["nextCursor"] = "page2"
 			}
 		case "tools/call":
+			f.calls++
 			result["requestState"] = "opaque-state"
+			if f.numbered {
+				result["requestState"] = fmt.Sprintf("state-%d", f.calls)
+			}
 		}
 		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
 		out.Write(append(b, '\n'))
@@ -200,5 +207,32 @@ func TestReadResource(t *testing.T) {
 	defer f.mu.Unlock()
 	if str(f.got[0]["method"]) != "resources/read" || f.got[0]["params"].(map[string]any)["uri"] != "mail://outbox/"+vars.Canaries["plain"] {
 		t.Errorf("sent %v", f.got[0])
+	}
+}
+
+// Verifies: FR-043 (spec 011 AC-16: request_state_from_step reuses the N-th call's requestState; AC-2: the client declares form elicitation)
+func TestRequestState(t *testing.T) {
+	f := &fake{numbered: true}
+	c, _ := start(t, Rev2026, f)
+	script := `
+- call: {name: a, arguments: {}}
+- call: {name: b, arguments: {}}
+- call: {name: c, arguments: {}, request_state_from_step: 1}
+- call: {name: d, arguments: {}, request_state: "bwk1.forged"}
+`
+	if err := c.Run(steps(t, script), vars); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if got := f.got[2]["params"].(map[string]any)["requestState"]; got != "state-1" {
+		t.Errorf("request_state_from_step: 1 sent %v, want state-1", got)
+	}
+	if got := f.got[3]["params"].(map[string]any)["requestState"]; got != "bwk1.forged" {
+		t.Errorf("request_state sent %v", got)
+	}
+	caps := f.got[0]["params"].(map[string]any)["_meta"].(map[string]any)["io.modelcontextprotocol/clientCapabilities"].(map[string]any)
+	if b, _ := json.Marshal(caps["elicitation"]); string(b) != `{"form":{}}` {
+		t.Errorf("elicitation capability %s", b)
 	}
 }

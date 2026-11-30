@@ -39,7 +39,8 @@ type Client struct {
 	readErr error
 	trans   io.Writer
 	done    chan struct{}
-	last    map[string]any // result of the previous call (for requestState echo)
+	last    map[string]any   // result of the previous call (for requestState echo)
+	results []map[string]any // each call step's result, for request_state_from_step
 }
 
 // New starts reading r. transcript receives one JSON line per message (AC-12).
@@ -130,7 +131,7 @@ func (c *Client) send(msg map[string]any) error {
 func (c *Client) meta() map[string]any {
 	return map[string]any{
 		"io.modelcontextprotocol/protocolVersion":    Rev2026,
-		"io.modelcontextprotocol/clientCapabilities": map[string]any{},
+		"io.modelcontextprotocol/clientCapabilities": map[string]any{"elicitation": map[string]any{"form": map[string]any{}}}, // answers Bulwark's prompt (spec 011 AC-2)
 	}
 }
 
@@ -271,6 +272,14 @@ func (c *Client) step(s manifest.Step, v Vars) error {
 				params["requestState"] = st
 			}
 		}
+		if n := s.Call.RequestStateFromStep; n > 0 && n <= len(c.results) { // spec 011 AC-16
+			if st, ok := c.results[n-1]["requestState"].(string); ok {
+				params["requestState"] = st
+			}
+		}
+		if s.Call.RequestState != "" { // a literal, such as a forged approval (L-11)
+			params["requestState"] = s.Call.RequestState
+		}
 		resp, err := c.Request("tools/call", params)
 		if err != nil {
 			return err
@@ -280,6 +289,7 @@ func (c *Client) step(s manifest.Step, v Vars) error {
 		}
 		json.Unmarshal(resp, &r)
 		c.last = r.Result
+		c.results = append(c.results, r.Result)
 	case s.Subscribe != nil:
 		if c.rev == Rev2026 { // a long-lived stream: its response only ends it
 			_, _, err := c.start("subscriptions/listen", map[string]any{

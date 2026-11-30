@@ -8,6 +8,6 @@ Each task takes under about an hour, is written test-first, and can be verified 
 - [x] **T4:** `BrokerRetry` before `MRTR` and `BrokerPrompt` after `Taint`; stripping; the approval turning `ask` into `allow`; full re-check. (AC-3, AC-8, AC-11, AC-12)
 - [x] **T5:** Coverage of an upstream `input_required` after an approval. (AC-13)
 - [x] **T6:** One `Broker` per process in `wrap` and `serve`. (AC-7)
-- [ ] **T7:** Manifest `request_state_from_step`; LAB ONLY `l11mail`, its policy and `L-11.yaml`; L-09 run 5 live. (AC-14, AC-15, AC-16)
+- [x] **T7:** Manifest `request_state_from_step`; LAB ONLY `l11mail`, its policy and `L-11.yaml`; L-09 run 5 live. (AC-14, AC-15, AC-16)
 - [ ] **T8:** Benchmark with the token check; README broker section. (AC-17, AC-18)
 - [ ] **T9:** Demonstrate every acceptance criterion; set status to `Done`.

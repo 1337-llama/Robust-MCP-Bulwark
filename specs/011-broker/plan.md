@@ -92,5 +92,5 @@ broker:
 |---|---|
 | A client auto-accepts elicitations (AR-12) | Documented as an accepted risk; the broker is still single-use, bound to the arguments, and re-checked |
 | The used-nonce set grows without bound | Entries expire with their token (AC-10); the set's size is bounded by prompts per TTL, and prompts need calls, which `limits` already bound |
-| A long argument hides a later one in the prompt | Every key is listed and each value is truncated on its own (AC-4); L-11 run 4 proves `bcc` is shown |
+| A long argument hides a later one in the prompt | Every key is listed and each value is truncated on its own (AC-4); L-11 run 4 proves a `cc` after a 4 KiB `body` is shown |
 | The prompt message carries control characters | Terminal-safe output (FR-029) on every server-supplied or agent-supplied string |
