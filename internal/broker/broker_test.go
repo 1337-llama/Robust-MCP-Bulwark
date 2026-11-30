@@ -69,8 +69,8 @@ func TestMintFormat(t *testing.T) {
 func TestCheck(t *testing.T) {
 	b, c := newTest()
 	mint := func() string { tok, _ := b.Mint("mail", "send", args, []string{"ask-send"}); return tok }
-	if p, ctl := b.Check(mint(), "mail", "send", args, accept); ctl != "" || len(p) != 1 || p[0] != "ask-send" {
-		t.Fatalf("accept: %v %q", p, ctl)
+	if c, ctl := b.Check(mint(), "mail", "send", args, accept); ctl != "" || c == nil || len(c.Policies) != 1 || c.Policies[0] != "ask-send" || c.Tool != "send" || c.Args != Digest(args) {
+		t.Fatalf("accept: %+v %q", c, ctl)
 	}
 	tok := mint()
 	body, mac, _ := strings.Cut(strings.TrimPrefix(tok, "bwk1."), ".")
@@ -169,4 +169,44 @@ func FuzzCheck(f *testing.F) {
 			t.Fatalf("accepted %q: %v", s, p)
 		}
 	})
+}
+
+// Verifies: FR-043 (spec 011 AC-13: a cover follows an approved call through each upstream input request, once per round)
+func TestCover(t *testing.T) {
+	b, c := newTest()
+	tok, _ := b.Mint("mail", "send", args, []string{"ask-send"})
+	cov, _ := b.Check(tok, "mail", "send", args, accept)
+	b.Forwarded("mail", "41", cov)
+	b.Answered("mail", "41", true, "up-1")
+	if got, ctl := b.Take("mail", "send", "other", args); got != nil || ctl != "" {
+		t.Errorf("another state: %+v %q", got, ctl)
+	}
+	if got, ctl := b.Take("notes", "send", "up-1", args); got != nil || ctl != "" {
+		t.Errorf("another server: %+v %q", got, ctl)
+	}
+	got, ctl := b.Take("mail", "send", "up-1", args)
+	if got != cov || ctl != "" {
+		t.Fatalf("first retry: %+v %q", got, ctl)
+	}
+	if got, ctl := b.Take("mail", "send", "up-1", args); got != nil || ctl != "broker:replay" {
+		t.Errorf("second retry of the same round: %+v %q", got, ctl)
+	}
+	b.Forwarded("mail", "42", got) // the covered retry, forwarded: a second round
+	b.Answered("mail", "42", true, "up-2")
+	if got, ctl := b.Take("mail", "send", "up-2", val(`{"to":"x@attacker.example","body":"hi"}`)); got != nil || ctl != "broker:args_changed" {
+		t.Errorf("changed arguments: %+v %q", got, ctl)
+	}
+	if got, ctl := b.Take("mail", "send", "up-2", args); got != nil || ctl != "broker:replay" {
+		t.Errorf("after a changed retry: %+v %q", got, ctl)
+	}
+	b.Forwarded("mail", "43", cov)
+	b.Answered("mail", "43", false, "")
+	if got, ctl := b.Take("mail", "send", "", args); got != nil || ctl != "" {
+		t.Errorf("a complete result leaves no cover: %+v %q", got, ctl)
+	}
+	c.t = c.t.Add(time.Hour)
+	b.Mint("mail", "send", args, nil) // prunes
+	if n := b.kept(); n != 1 {
+		t.Errorf("%d entries kept after the deadline", n)
+	}
 }

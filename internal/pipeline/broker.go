@@ -136,7 +136,7 @@ func (x *BrokerRetry) Handle(_ context.Context, m *jsonrpc.Message, _ Direction,
 	if v := ans.Get("content").Get("approve"); v != nil && v.Kind == jsonrpc.Bool {
 		a.Approve = v.Bool
 	}
-	policies, control := x.Broker.Check(params.Get("requestState").Str, x.ServerID, target("tools/call", params), arguments(params), a)
+	cover, control := x.Broker.Check(params.Get("requestState").Str, x.ServerID, target("tools/call", params), arguments(params), a)
 	if control != "" && s.Mode == "enforce" {
 		reply, err := blockReply(m, control, s.Revision)
 		return Block, reply, nil, []string{control}, err
@@ -145,7 +145,7 @@ func (x *BrokerRetry) Handle(_ context.Context, m *jsonrpc.Message, _ Direction,
 	if control != "" { // warn, learn: recorded, and the original call forwarded
 		controls = []string{control}
 	} else {
-		s.Approval = policies
+		s.Approval, s.Cover = cover.Policies, cover
 	}
 	return Modify, stripRetry(m), nil, controls, nil
 }
@@ -170,6 +170,8 @@ func stripRetry(m *jsonrpc.Message) *jsonrpc.Message {
 
 // BrokerPrompt answers a call whose ask the broker puts to the user (AC-4 to
 // AC-6). It runs after Taint, so a call taint blocks is never prompted (AC-3).
+// It also hands the broker the cover of each approved call it forwards, and
+// each such call's response, so an upstream input request is covered once (AC-13).
 type BrokerPrompt struct {
 	Broker   *broker.Broker
 	ServerID string
@@ -180,10 +182,31 @@ type BrokerPrompt struct {
 func (*BrokerPrompt) Name() string { return "broker_prompt" }
 
 func (x *BrokerPrompt) Match(m *jsonrpc.Message, d Direction, s *Session) bool {
-	return x.Broker != nil && d == ClientToServer && m.Kind == jsonrpc.Request && m.Method == "tools/call" && s.Ask != nil
+	if x.Broker == nil {
+		return false
+	}
+	if d == ServerToClient {
+		return m.Kind == jsonrpc.Response && s.Method == "tools/call"
+	}
+	return m.Kind == jsonrpc.Request && m.Method == "tools/call" && (s.Ask != nil || s.Cover != nil)
 }
 
-func (x *BrokerPrompt) Handle(_ context.Context, m *jsonrpc.Message, _ Direction, s *Session) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
+func (x *BrokerPrompt) Handle(_ context.Context, m *jsonrpc.Message, d Direction, s *Session) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
+	id := string(jsonrpc.Serialize(m.ID))
+	if d == ServerToClient {
+		res := m.Root.Get("result")
+		rt, st := res.Get("resultType"), res.Get("requestState")
+		state := ""
+		if st != nil && st.Kind == jsonrpc.String {
+			state = st.Str
+		}
+		x.Broker.Answered(x.ServerID, id, rt != nil && rt.Kind == jsonrpc.String && rt.Str == "input_required", state)
+		return Forward, m, nil, nil, nil
+	}
+	if s.Ask == nil { // an approved call, forwarded
+		x.Broker.Forwarded(x.ServerID, id, s.Cover)
+		return Forward, m, nil, nil, nil
+	}
 	params := m.Root.Get("params")
 	name, args := target("tools/call", params), arguments(params)
 	message, ok := promptMessage(x.ServerID, name, s.Ask, args)

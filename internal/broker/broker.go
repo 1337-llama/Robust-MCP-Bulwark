@@ -40,6 +40,23 @@ type Broker struct {
 	mu     sync.Mutex
 	issued map[string]time.Time // nonce -> deadline, for tokens not yet used
 	used   map[string]time.Time // nonce -> deadline, kept until the deadline (AC-10)
+	sent   map[string]*Cover    // server, request id -> the cover of a forwarded call (AC-13)
+	held   map[string]*held     // server, tool, upstream requestState -> the cover waiting for its retry
+}
+
+// Cover is what one approval allows: one call to Tool with these arguments,
+// for these policies, until the token's deadline. It follows the call through
+// each upstream input request, one retry per round (AC-13).
+type Cover struct {
+	Tool     string
+	Args     string // Digest of the arguments
+	Policies []string
+	deadline time.Time
+}
+
+type held struct {
+	c    *Cover
+	used bool // kept until the deadline, so a replayed retry is told apart
 }
 
 type payload struct { // fields in RFC 8785 order
@@ -54,7 +71,7 @@ type payload struct { // fields in RFC 8785 order
 
 // New makes a Broker with a fresh random key.
 func New(ttl time.Duration, now func() time.Time) *Broker {
-	b := &Broker{ttl: ttl, now: now, issued: map[string]time.Time{}, used: map[string]time.Time{}}
+	b := &Broker{ttl: ttl, now: now, issued: map[string]time.Time{}, used: map[string]time.Time{}, sent: map[string]*Cover{}, held: map[string]*held{}}
 	rand.Read(b.key[:]) // never fails (crypto/rand, Go 1.24+)
 	return b
 }
@@ -85,11 +102,11 @@ func (b *Broker) Mint(server, tool string, args *jsonrpc.Value, policies []strin
 	return Prefix + base64.RawURLEncoding.EncodeToString(body) + "." + base64.RawURLEncoding.EncodeToString(b.mac(body)), time.UnixMilli(p.Exp)
 }
 
-// Check returns the signed policies, or the broker:* control of the first
+// Check returns the approval's cover, or the broker:* control of the first
 // failed check, in the order of AC-9. Expiry uses the deadline kept since Mint
 // (monotonic), so a wall-clock step can't revive a token; the payload's exp
 // says the same in Unix ms.
-func (b *Broker) Check(token, server, tool string, args *jsonrpc.Value, a Answer) ([]string, string) {
+func (b *Broker) Check(token, server, tool string, args *jsonrpc.Value, a Answer) (*Cover, string) {
 	p, ok := b.open(token)
 	if !ok || p.Server != server || p.Tool != tool {
 		return nil, "broker:invalid_state"
@@ -113,10 +130,55 @@ func (b *Broker) Check(token, server, tool string, args *jsonrpc.Value, a Answer
 	case a.Action != "accept" || !a.Approve:
 		return nil, "broker:declined"
 	}
-	return p.Policies, ""
+	return &Cover{Tool: tool, Args: p.Args, Policies: p.Policies, deadline: deadline}, ""
 }
 
-// prune forgets every nonce whose deadline has passed. The caller holds mu.
+func key(parts ...string) string { return strings.Join(parts, "\x00") }
+
+// Forwarded remembers the cover of a call forwarded upstream as request id.
+func (b *Broker) Forwarded(server, id string, c *Cover) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.prune()
+	b.sent[key(server, id)] = c
+}
+
+// Answered ends a forwarded call. If the upstream answered with its own
+// input_required, the cover waits for the client's retry of that result,
+// keyed by its requestState ("" when it has none).
+func (b *Broker) Answered(server, id string, inputRequired bool, state string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	c := b.sent[key(server, id)]
+	delete(b.sent, key(server, id))
+	if c != nil && inputRequired {
+		b.held[key(server, c.Tool, state)] = &held{c: c}
+	}
+}
+
+// Take returns the cover for a retry of an upstream input request, and uses
+// it up: only the first retry of each upstream round is covered. A later
+// retry gets broker:replay, and the first one broker:args_changed when its
+// arguments differ from the approved ones. "" with no cover: nothing approved it.
+func (b *Broker) Take(server, tool, state string, args *jsonrpc.Value) (*Cover, string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.prune()
+	h := b.held[key(server, tool, state)]
+	switch {
+	case h == nil:
+		return nil, ""
+	case h.used:
+		return nil, "broker:replay"
+	}
+	h.used = true
+	if h.c.Args != Digest(args) {
+		return nil, "broker:args_changed"
+	}
+	return h.c, ""
+}
+
+// prune forgets every nonce and cover whose deadline has passed. The caller holds mu.
 func (b *Broker) prune() {
 	now := b.now()
 	for _, m := range []map[string]time.Time{b.issued, b.used} {
@@ -124,6 +186,16 @@ func (b *Broker) prune() {
 			if !now.Before(d) {
 				delete(m, n)
 			}
+		}
+	}
+	for k, c := range b.sent {
+		if !now.Before(c.deadline) {
+			delete(b.sent, k)
+		}
+	}
+	for k, h := range b.held {
+		if !now.Before(h.c.deadline) {
+			delete(b.held, k)
 		}
 	}
 }
@@ -158,5 +230,5 @@ func (b *Broker) mac(body []byte) []byte {
 func (b *Broker) kept() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return len(b.issued) + len(b.used)
+	return len(b.issued) + len(b.used) + len(b.sent) + len(b.held)
 }

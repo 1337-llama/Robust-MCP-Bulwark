@@ -65,19 +65,33 @@ func (p *Policy) Handle(ctx context.Context, m *jsonrpc.Message, _ Direction, s 
 	if dec.Outcome == "allow" {
 		return Forward, m, nil, nil, nil
 	}
+	var extra []string // a broker:* control from an upstream round's cover
+	if dec.Outcome == "approval_required" && s.Approval == nil && p.Broker != nil && c.IsRetry {
+		state := ""
+		if st := params.Get("requestState"); st != nil && st.Kind == jsonrpc.String {
+			state = st.Str
+		}
+		cover, control := p.Broker.Take(p.ServerID, name, state, arguments(params)) // spec 011 AC-13
+		if cover != nil {
+			s.Approval, s.Cover = cover.Policies, cover
+		}
+		if control != "" {
+			extra = []string{control}
+		}
+	}
 	if dec.Outcome == "approval_required" && s.Approval != nil && covers(s.Approval, dec.Ask) {
 		s.Detail["approved_by"], s.Detail["approved_policies"] = "broker", dec.Ask // only this ask becomes allow (spec 011 AC-11)
 		return Forward, m, nil, nil, nil
 	}
 	if dec.Outcome == "approval_required" && p.Broker != nil && eligible(m, s) {
 		s.Ask = dec.Ask // left to the broker's prompt, after the taint check (spec 011 AC-3)
-		return Forward, m, nil, nil, nil
+		return Forward, m, nil, extra, nil
 	}
 	if s.Mode != "enforce" { // warn, learn: forwarded, with the decision and controls recorded (AC-8)
-		return Forward, m, nil, dec.Controls, nil
+		return Forward, m, nil, append(extra, dec.Controls...), nil
 	}
 	reply, err := blockReply(m, dec.Controls[0], s.Revision)
-	return Block, reply, nil, dec.Controls, err
+	return Block, reply, nil, append(extra, dec.Controls...), err
 }
 
 // pinned reads annotations and inputSchema.required from a pinned snapshot.

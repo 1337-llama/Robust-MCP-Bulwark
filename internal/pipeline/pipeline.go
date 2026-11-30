@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/1337-llama/robust-mcp-bulwark/internal/broker"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
 )
 
@@ -51,6 +52,7 @@ type Session struct {
 	Detail   map[string]any // extra fields for this message's audit record
 	Ask      []string       // policy IDs of an ask the broker will put to the user (spec 011 AC-2)
 	Approval []string       // policy IDs an accepted broker retry signed (AC-11)
+	Cover    *broker.Cover  // the approval this call goes upstream under (AC-13)
 }
 
 type Interceptor interface {
