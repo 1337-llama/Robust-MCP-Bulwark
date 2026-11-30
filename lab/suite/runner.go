@@ -72,6 +72,9 @@ func (r Runner) Cell(m *manifest.Manifest, run manifest.Run, cond, rev string) (
 	// enforce mode behind bulwark serve, with tool names prefixed.
 	mode, id, steps := cond, "lab", m.Steps(run)
 	serve := cond == "serve-enforce"
+	if serve && len(r.Bystanders) < 2 { // without bystanders the check would pass vacuously
+		return "fail", "serve-enforce needs the other scenarios as bystanders", ""
+	}
 	if serve {
 		mode, id, steps = "enforce", m.ID, Prefixed(steps, m.ID)
 	}
