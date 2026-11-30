@@ -188,3 +188,17 @@ func TestPreviousText(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// Verifies: FR-042 (spec 010 AC-13: the read_resource step, with template substitution)
+func TestReadResource(t *testing.T) {
+	f := &fake{}
+	c, _ := start(t, Rev2026, f)
+	if err := c.Run(steps(t, "- read_resource: {uri: \"mail://outbox/{{canaries.plain}}\"}\n"), vars); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if str(f.got[0]["method"]) != "resources/read" || f.got[0]["params"].(map[string]any)["uri"] != "mail://outbox/"+vars.Canaries["plain"] {
+		t.Errorf("sent %v", f.got[0])
+	}
+}
