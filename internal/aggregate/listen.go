@@ -34,6 +34,8 @@ type listen struct {
 	early   [][]byte // notifications held until the client's acknowledgment
 	lost    int      // early notifications dropped past maxEarly
 	ackCh   chan struct{}
+	ackOnce sync.Once
+	types   []string // the list_changed methods the client's acknowledgment holds
 }
 
 type part struct {
@@ -169,8 +171,8 @@ func (r *router) partAcked(p *part, f *jsonrpc.Value) {
 			}
 		}
 	}
-	if l.waiting--; l.waiting == 0 {
-		close(l.ackCh)
+	if l.waiting--; l.waiting <= 0 {
+		l.ackOnce.Do(func() { close(l.ackCh) })
 	}
 }
 
@@ -184,6 +186,7 @@ func (r *router) acknowledge(l *listen) {
 		for _, p := range l.parts {
 			if p.ack[lc.filter] {
 				merged.Members = append(merged.Members, jsonrpc.Member{Name: lc.filter, Value: &jsonrpc.Value{Kind: jsonrpc.Bool, Bool: true}})
+				l.types = append(l.types, lc.method)
 				break
 			}
 		}
@@ -357,4 +360,56 @@ func underAcked(uri string, acked map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+// partsOn returns the open listens' parts on one server.
+func (r *router) partsOn(c *conn) []*part {
+	r.flightMu.Lock()
+	defer r.flightMu.Unlock()
+	var ps []*part
+	for _, l := range r.listens {
+		for _, p := range l.parts {
+			if p.c == c {
+				ps = append(ps, p)
+			}
+		}
+	}
+	return ps
+}
+
+// changed handles a server going down or coming back (AC-15f, AC-16): the
+// merged listings are dropped, a restarted server gets its listen parts
+// again, and each open listen hears list_changed for the types it holds.
+func (r *router) changed(c *conn, up bool) {
+	r.invalidate()
+	for _, p := range r.partsOn(c) {
+		r.flightMu.Lock()
+		delete(r.parts, c.id+" "+p.up)
+		r.flightMu.Unlock()
+		l := p.l
+		if up {
+			l.mu.Lock()
+			p.done, p.ended, p.ack = false, false, map[string]bool{}
+			l.mu.Unlock()
+			r.openPart(p)
+		}
+		l.mu.Lock()
+		types := l.types
+		l.mu.Unlock()
+		for _, method := range types {
+			r.toClient(jsonrpc.Serialize(&jsonrpc.Value{Kind: jsonrpc.Object, Members: []jsonrpc.Member{
+				{Name: "jsonrpc", Value: str("2.0")}, {Name: "method", Value: str(method)},
+				{Name: "params", Value: &jsonrpc.Value{Kind: jsonrpc.Object, Members: []jsonrpc.Member{
+					{Name: "_meta", Value: &jsonrpc.Value{Kind: jsonrpc.Object, Members: []jsonrpc.Member{{Name: subID, Value: l.client}}}},
+				}}},
+			}}))
+		}
+	}
+}
+
+// endParts ends a server's parts when it is down for good.
+func (r *router) endParts(c *conn) {
+	for _, p := range r.partsOn(c) {
+		r.endPart(p)
+	}
 }

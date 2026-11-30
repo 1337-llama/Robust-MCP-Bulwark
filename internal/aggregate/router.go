@@ -42,18 +42,23 @@ type Options struct {
 	MaxDepth     int
 	ConfigDigest string
 	Version      string
-	Timeout      time.Duration // limits.gateway_request_timeout: Bulwark's own requests
+	Timeout      time.Duration                        // limits.gateway_request_timeout: Bulwark's own requests
+	RestartLimit int                                  // restarts of a server that exits (AC-16)
+	After        func(time.Duration) <-chan time.Time // the backoff clock; time.After if nil
 
 	testHook func(*router)
 }
 
 type conn struct {
-	id   string
-	in   *io.PipeWriter
-	done chan struct{}
-	err  error
+	id  string
+	up  Upstream
+	wmu sync.Mutex    // serializes writes; never held with mu, so the reader is never blocked by a writer
+	sup chan struct{} // closed when the supervisor has stopped
 
 	mu      sync.Mutex
+	in      *io.PipeWriter // the current generation's
+	done    chan struct{}  // closed when the current generation has stopped
+	err     error          // the first Bulwark failure of any generation
 	alive   bool
 	caps    *jsonrpc.Value   // capabilities from the last discover
 	next    int64            // one counter for own and forwarded requests, so their ids never collide
@@ -89,9 +94,21 @@ func (c *conn) take(id string) *pend {
 // write sends one line to the server's pipeline.
 func (c *conn) write(b []byte) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	_, err := c.in.Write(append(b, '\n'))
+	in := c.in
+	c.mu.Unlock()
+	if in == nil {
+		return errors.New("server not running")
+	}
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	_, err := in.Write(append(b, '\n'))
 	return err
+}
+
+func (c *conn) current() chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.done
 }
 
 func (c *conn) holdsClientRequest() bool {
@@ -122,6 +139,7 @@ func (c *conn) call(ctx context.Context, timeout time.Duration, method, params s
 	ch := make(chan *jsonrpc.Message, 1)
 	id := c.add(&pend{ch: ch})
 	defer c.take(id)
+	done := c.current()
 	if err := c.write([]byte(`{"jsonrpc":"2.0","id":` + id + `,"method":"` + method + `","params":` + params + `}`)); err != nil {
 		return nil, err
 	}
@@ -132,7 +150,7 @@ func (c *conn) call(ctx context.Context, timeout time.Duration, method, params s
 		return m, nil
 	case <-t.C:
 		return nil, errTimeout
-	case <-c.done:
+	case <-done:
 		return nil, errors.New("server exited")
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -146,6 +164,7 @@ type router struct {
 	out      io.Writer
 	outMu    sync.Mutex
 	upstream []*conn
+	stop     chan struct{} // closed when serve is stopping
 
 	snapMu    sync.Mutex
 	snaps     map[string]*snapshot
@@ -176,35 +195,43 @@ func Run(ctx context.Context, o Options, stdin io.Reader, stdout io.Writer) (int
 	if o.Timeout == 0 {
 		o.Timeout = 10 * time.Second
 	}
-	r := &router{o: o, out: stdout, snaps: map[string]*snapshot{}, flight: map[string]*flight{}, progress: map[string]*conn{},
-		listens: map[string]*listen{}, parts: map[string]*part{}}
-	if o.testHook != nil {
-		o.testHook(r)
+	if o.After == nil {
+		o.After = time.After
 	}
+	r := &router{o: o, out: stdout, stop: make(chan struct{}), snaps: map[string]*snapshot{}, flight: map[string]*flight{}, progress: map[string]*conn{},
+		listens: map[string]*listen{}, parts: map[string]*part{}}
 	ids := make([]string, 0, len(o.Upstreams))
 	for _, u := range o.Upstreams {
 		ids = append(ids, u.ID)
 	}
 	r.audit(audit.Record{Event: "start", Detail: map[string]any{"server_ids": ids, "config_digest": o.ConfigDigest, "version": o.Version}})
 	for _, u := range o.Upstreams {
-		r.upstream = append(r.upstream, r.start(ctx, u))
+		r.upstream = append(r.upstream, &conn{id: u.ID, up: u, sup: make(chan struct{}), pending: map[string]*pend{}})
+	}
+	if o.testHook != nil {
+		o.testHook(r)
 	}
 	var wg sync.WaitGroup
-	for _, c := range r.upstream { // AC-16: a server that can't answer discover starts down
+	for _, c := range r.upstream {
 		wg.Add(1)
-		go func() { defer wg.Done(); r.probe(ctx, c) }()
+		go r.supervise(ctx, c, wg.Done)
 	}
-	wg.Wait()
+	wg.Wait() // every server has had its first discover (AC-16)
 	clientDone := make(chan struct{})
 	go func() { r.clientLoop(stdin); close(clientDone) }()
 	select {
 	case <-clientDone:
 	case <-ctx.Done(): // a signal: each proxy also stops its own server (spec 002 AC-5a)
 	}
+	close(r.stop)
 	var errs []error
 	for _, c := range r.upstream {
-		c.in.Close() // the proxy stops its server as wrap does (spec 002 AC-4)
-		<-c.done
+		c.mu.Lock()
+		if c.in != nil {
+			c.in.Close() // the proxy stops its server as wrap does (spec 002 AC-4)
+		}
+		c.mu.Unlock()
+		<-c.sup
 		errs = append(errs, c.err)
 	}
 	code := 0
@@ -216,18 +243,96 @@ func Run(ctx context.Context, o Options, stdin io.Reader, stdout io.Writer) (int
 	return code, err
 }
 
-func (r *router) start(ctx context.Context, u Upstream) *conn {
+// launch starts one generation of a server's gateway; nil if serve is stopping.
+func (r *router) launch(ctx context.Context, c *conn) (chan struct{}, func()) {
+	ctx, cancel := context.WithCancel(ctx)
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
-	c := &conn{id: u.ID, in: inW, done: make(chan struct{}), pending: map[string]*pend{}}
+	done := make(chan struct{})
+	c.mu.Lock()
+	select {
+	case <-r.stop:
+		c.mu.Unlock()
+		cancel()
+		return nil, nil
+	default:
+	}
+	c.in, c.done = inW, done
+	c.mu.Unlock()
 	go func() {
-		_, c.err = u.Run(ctx, inR, outW)
+		_, err := c.up.Run(ctx, inR, outW)
+		c.mu.Lock()
+		if c.err == nil {
+			c.err = err
+		}
+		c.mu.Unlock()
 		inR.Close()
 		outW.Close()
-		close(c.done)
+		cancel()
+		close(done)
 	}()
 	go r.upstreamLoop(c, outR)
-	return c
+	return done, func() { cancel(); inW.Close() }
+}
+
+// supervise runs a server and restarts it when it exits, with backoff 1, 2,
+// 4 s... at most RestartLimit times (AC-16). ready is called once the first
+// discover has been answered or has failed.
+func (r *router) supervise(ctx context.Context, c *conn, ready func()) {
+	defer close(c.sup)
+	for restarts := 0; ; restarts++ {
+		done, kill := r.launch(ctx, c)
+		if done == nil {
+			ready()
+			return
+		}
+		r.probe(ctx, c)
+		reason := "exited"
+		switch {
+		case restarts == 0:
+			ready()
+		case c.isAlive():
+			r.audit(audit.Record{Event: "server_up", Detail: map[string]any{"server_id": c.id, "restarts": restarts}})
+			r.changed(c, true)
+		default: // a restart that fails discover is stopped and counts as a failed restart
+			kill()
+			reason = "restart failed discover"
+		}
+		<-done
+		select {
+		case <-r.stop:
+			return
+		default:
+		}
+		r.down(c, reason)
+		if restarts >= r.o.RestartLimit {
+			r.endParts(c) // down for good: its parts of open listens end
+			return
+		}
+		select {
+		case <-r.o.After(time.Duration(1<<restarts) * time.Second):
+		case <-r.stop:
+			return
+		}
+	}
+}
+
+// down marks a server down: pending client requests get -32603, and a
+// client with an open listen hears list_changed (AC-16).
+func (r *router) down(c *conn, reason string) {
+	c.mu.Lock()
+	c.alive = false
+	pending := c.pending
+	c.pending = map[string]*pend{}
+	c.mu.Unlock()
+	r.audit(audit.Record{Event: "server_down", Reason: reason, Detail: map[string]any{"server_id": c.id}})
+	for _, p := range pending {
+		if p.client != nil {
+			r.done(p)
+			r.toClient(jsonrpc.ErrorResponse(p.client, jsonrpc.CodeInternal, "server "+c.id+" unavailable", nil))
+		}
+	}
+	r.changed(c, false)
 }
 
 // upstreamLoop reads one server's messages, as its pipeline forwarded them.

@@ -40,10 +40,13 @@ func TestServeStartStop(t *testing.T) {
 	dir := t.TempDir()
 	state := filepath.Join(dir, "state")
 	cfg := filepath.Join(dir, "c.yaml")
-	os.WriteFile(cfg, []byte("version: 1\nlimits: {gateway_request_timeout: 200ms}\nservers:\n  one: {command: [sh, -c, \"cat >/dev/null\"]}\n  two: {command: [sh, -c, \"cat >/dev/null\"], mode: enforce}\n"), 0o600)
+	os.WriteFile(cfg, []byte("version: 1\nlimits: {gateway_request_timeout: 200ms}\nservers:\n  one: {command: [sh, -c, \"echo hello >&2; cat >/dev/null\"]}\n  two: {command: [sh, -c, \"cat >/dev/null\"], mode: enforce}\n"), 0o600)
 	code, _, errs := bulwark(t, "", "serve", "--config", cfg, "--state-dir", state)
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, errs)
+	}
+	if !strings.Contains(errs, "[one] hello\n") {
+		t.Errorf("server stderr not prefixed: %q", errs)
 	}
 	for _, id := range []string{"one", "two", "_gateway"} {
 		files, _ := filepath.Glob(filepath.Join(state, "audit", id, "*.jsonl"))
