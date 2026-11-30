@@ -191,7 +191,7 @@ servers:
 
 ### Containing a hijacked session: taint labels *(v0.2, unreleased)*
 
-The dangerous combination for an agent is private data, untrusted content and a way to send data out, all in one session (the "lethal trifecta"). You label your tools, and Bulwark tracks what the session has touched. Once it has read from a `private_source` *and* received any untrusted content, every `egress_sink` is refused (`taint:trifecta`) for the rest of the process. That holds across servers: a note read from one server and a poisoned page from another lock the mail server's `send`. In `warn` mode the call goes through and the control is recorded. This is the L-09 scenario in the suite.
+The dangerous combination for an agent is private data, untrusted content and a way to send data out, all in one session (the "lethal trifecta"). You label your tools, and Bulwark tracks what the session has touched. Once it has read from a `private_source` *and* received any untrusted content, every `egress_sink` on a server in `enforce` mode is refused (`taint:trifecta`) for the rest of the process. That holds across servers: a note read from one server and a poisoned page from another lock the mail server's `send`. On a server in `warn` mode the call goes through and the control is recorded. This is the L-09 scenario in the suite.
 
 <!-- labels-example: tested by cmd/bulwark/serve_test.go -->
 ```yaml
@@ -213,7 +213,7 @@ servers:
       tools: {send: [egress_sink], list_drafts: [private_source]}
 ```
 
-- **Labels:** `private_source` (returns your data), `untrusted_source` (returns content others control) and `egress_sink` (can send data out). Tools and prompts are labeled by name; resources by URI pattern, where `*` matches one path segment and a final `**` matches the rest. An item with no labels counts as `untrusted_source` and `egress_sink`, so it can be neither the way in nor the way out without the check seeing it. `bulwark tools list` shows each tool's labels and warns about unlabeled ones.
+- **Labels:** `private_source` (returns your data), `untrusted_source` (returns content others control) and `egress_sink` (can send data out). Tools and prompts are labeled by name; resources by URI pattern, where `*` matches one path segment and a final `**` matches the rest. An item with no labels counts as `untrusted_source` and `egress_sink`, so it can be neither the way in nor the way out without the check seeing it. A resource URI that none of its server's patterns match is not private: Bulwark records `taint.unmatched_uri` and prints one warning per URI, so write patterns that cover all your private resources. `bulwark tools list` shows each tool's labels and warns about unlabeled ones.
 - **Policy:** the policy input gains `session.taint` and `tool.labels`, so a Rego rule can be stricter than the built-in check (see `examples/policies`).
 
 
