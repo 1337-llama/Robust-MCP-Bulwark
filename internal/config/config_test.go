@@ -103,3 +103,33 @@ func TestSchemaMatchesLoader(t *testing.T) {
 		check(key, typ, s.Properties[key].Properties)
 	}
 }
+
+// Verifies: FR-042 (spec 010 AC-1: labels and their validation)
+func TestLabels(t *testing.T) {
+	c, err := Parse([]byte(`version: 1
+servers:
+  notes:
+    labels:
+      tools: {read_note: [private_source]}
+      prompts: {brief: [untrusted_source]}
+      resources: {"notes://private/**": [private_source, egress_sink]}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := c.Servers["notes"].Labels; l.Tools["read_note"][0] != "private_source" || len(l.Resources["notes://private/**"]) != 2 || l.Prompts["brief"][0] != "untrusted_source" {
+		t.Errorf("labels %+v", l)
+	}
+	for name, bad := range map[string]string{
+		"unknown label":  "version: 1\nservers: {s: {labels: {tools: {t: [secret]}}}}\n",
+		"unknown key":    "version: 1\nservers: {s: {labels: {templates: {t: [egress_sink]}}}}\n",
+		"bad pattern":    "version: 1\nservers: {s: {labels: {resources: {\"notes://[a-\": [private_source]}}}}\n",
+		"inner **":       "version: 1\nservers: {s: {labels: {resources: {\"notes://**/x\": [private_source]}}}}\n",
+		"prompt label":   "version: 1\nservers: {s: {labels: {prompts: {p: [trusted]}}}}\n",
+		"resource label": "version: 1\nservers: {s: {labels: {resources: {\"notes://*\": [nope]}}}}\n",
+	} {
+		if _, err := Parse([]byte(bad)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

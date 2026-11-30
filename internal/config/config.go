@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/1337-llama/robust-mcp-bulwark/internal/taint"
 )
 
 type Config struct {
@@ -35,6 +37,7 @@ type Server struct {
 	ArgRoles         map[string]map[string]string `yaml:"arg_roles"`
 	Command          []string                     `yaml:"command"` // serve starts it (spec 009)
 	URL              string                       `yaml:"url"`     // a Streamable HTTP upstream (spec 012)
+	Labels           taint.Labels                 `yaml:"labels"`  // taint labels (spec 010 AC-1)
 }
 
 type Policy struct {
@@ -183,6 +186,20 @@ func (c *Config) validate() error {
 		}
 		if s.Command != nil && s.URL != "" {
 			bad("servers.%s has both command and url", id)
+		}
+		for kind, m := range map[string]map[string][]string{"tools": s.Labels.Tools, "prompts": s.Labels.Prompts, "resources": s.Labels.Resources} {
+			for item, labels := range m {
+				if kind == "resources" {
+					if err := taint.ValidPattern(item); err != nil {
+						bad("servers.%s.labels.resources %q: %v", id, item, err)
+					}
+				}
+				for _, l := range labels {
+					if !slices.Contains(taint.All, l) {
+						bad("servers.%s.labels.%s.%s: unknown label %q (want private_source, untrusted_source or egress_sink)", id, kind, item, l)
+					}
+				}
+			}
 		}
 		for tool, roles := range s.ArgRoles {
 			for arg, role := range roles {
