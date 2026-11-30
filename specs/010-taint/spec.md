@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Ready |
+| Status | Done |
 | Traces to | FR-042; threats T-06, AR-4, AR-11; DESIGN.md §5.12, decisions 52, 53 |
 | Milestone | M4 |
 | Depends on | Spec 009 (`bulwark serve`), spec 006 (policy input) |
