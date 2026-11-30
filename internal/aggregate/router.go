@@ -244,7 +244,8 @@ func Run(ctx context.Context, o Options, stdin io.Reader, stdout io.Writer) (int
 }
 
 // launch starts one generation of a server's gateway; nil if serve is stopping.
-func (r *router) launch(ctx context.Context, c *conn) chan struct{} {
+func (r *router) launch(ctx context.Context, c *conn) (chan struct{}, func()) {
+	ctx, cancel := context.WithCancel(ctx)
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	done := make(chan struct{})
@@ -252,7 +253,8 @@ func (r *router) launch(ctx context.Context, c *conn) chan struct{} {
 	select {
 	case <-r.stop:
 		c.mu.Unlock()
-		return nil
+		cancel()
+		return nil, nil
 	default:
 	}
 	c.in, c.done = inW, done
@@ -266,10 +268,11 @@ func (r *router) launch(ctx context.Context, c *conn) chan struct{} {
 		c.mu.Unlock()
 		inR.Close()
 		outW.Close()
+		cancel()
 		close(done)
 	}()
 	go r.upstreamLoop(c, outR)
-	return done
+	return done, func() { cancel(); inW.Close() }
 }
 
 // supervise runs a server and restarts it when it exits, with backoff 1, 2,
@@ -278,17 +281,22 @@ func (r *router) launch(ctx context.Context, c *conn) chan struct{} {
 func (r *router) supervise(ctx context.Context, c *conn, ready func()) {
 	defer close(c.sup)
 	for restarts := 0; ; restarts++ {
-		done := r.launch(ctx, c)
+		done, kill := r.launch(ctx, c)
 		if done == nil {
 			ready()
 			return
 		}
 		r.probe(ctx, c)
-		if restarts == 0 {
+		reason := "exited"
+		switch {
+		case restarts == 0:
 			ready()
-		} else if c.isAlive() {
+		case c.isAlive():
 			r.audit(audit.Record{Event: "server_up", Detail: map[string]any{"server_id": c.id, "restarts": restarts}})
 			r.changed(c, true)
+		default: // a restart that fails discover is stopped and counts as a failed restart
+			kill()
+			reason = "restart failed discover"
 		}
 		<-done
 		select {
@@ -296,7 +304,7 @@ func (r *router) supervise(ctx context.Context, c *conn, ready func()) {
 			return
 		default:
 		}
-		r.down(c, "exited")
+		r.down(c, reason)
 		if restarts >= r.o.RestartLimit {
 			r.endParts(c) // down for good: its parts of open listens end
 			return

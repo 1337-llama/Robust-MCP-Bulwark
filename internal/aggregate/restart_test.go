@@ -19,12 +19,14 @@ type crasher struct {
 	id      string
 	runs    int
 	listens chan string
+	mute    map[int]bool // generations that never answer discover
 }
 
 func (s *crasher) upstream() Upstream {
 	return Upstream{ID: s.id, Run: func(ctx context.Context, stdin io.Reader, stdout io.Writer) (int, error) {
 		s.mu.Lock()
 		s.runs++
+		mute := s.mute[s.runs]
 		s.mu.Unlock()
 		br := bufio.NewReader(stdin)
 		for {
@@ -39,6 +41,9 @@ func (s *crasher) upstream() Upstream {
 			id := string(jsonrpc.Serialize(m.ID))
 			switch m.Method {
 			case "server/discover":
+				if mute {
+					continue
+				}
 				stdout.Write([]byte(`{"jsonrpc":"2.0","id":` + id + `,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{"listChanged":true}},"ttlMs":0,"cacheScope":"public"}}` + "\n"))
 			case "subscriptions/listen":
 				if s.listens != nil {
@@ -132,6 +137,19 @@ func TestRestart(t *testing.T) {
 	c.rec.mu.Unlock()
 	if downs != 4 || ups != 3 {
 		t.Errorf("%d server_down, %d server_up records", downs, ups)
+	}
+}
+
+// Verifies: FR-041 (spec 009 AC-16: a restarted server that fails discover is stopped and restarted again)
+func TestRestartFailsDiscover(t *testing.T) {
+	a := &crasher{id: "a", mute: map[int]bool{2: true}}
+	c := open(t, Options{Upstreams: []Upstream{a.upstream()}, RestartLimit: 3, After: (&fakeClock{}).after, Timeout: 100 * time.Millisecond})
+	defer c.close()
+	waitFor(t, "a up", func() bool { return c.r.byID("a").isAlive() })
+	c.call(req("1", "tools/call", `"name":"a__crash","arguments":{}`))
+	waitFor(t, "a back up", func() bool { return a.generations() == 3 && c.r.byID("a").isAlive() })
+	if m := c.call(req("2", "tools/call", `"name":"a__ok","arguments":{}`)); m["result"] == nil {
+		t.Errorf("after the retried restart: %v", m)
 	}
 }
 
