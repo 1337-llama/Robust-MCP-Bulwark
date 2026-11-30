@@ -34,13 +34,14 @@ func Config(control string, servers map[string]map[string]any, policyDir string)
 	if policyDir != "" { // the run's rendered policy, and nothing else
 		out += "policy: {dirs: [" + strconv.Quote(policyDir) + "]}\n"
 	}
+	set := map[string]map[string]any{}
 	for id, e := range servers {
-		if len(e) == 0 {
-			delete(servers, id)
+		if len(e) > 0 {
+			set[id] = e
 		}
 	}
-	if len(servers) > 0 { // each server's own settings
-		b, _ := json.Marshal(servers)
+	if len(set) > 0 { // each server's own settings
+		b, _ := json.Marshal(set)
 		out += "servers: " + string(b) + "\n" // JSON is YAML
 	}
 	return out
