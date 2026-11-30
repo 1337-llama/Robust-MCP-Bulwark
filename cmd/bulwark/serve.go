@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -37,6 +38,33 @@ func (s *syncWriter) Write(b []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.w.Write(b)
+}
+
+// prefixed starts each line with "[id] ", so the servers' stderr lines can
+// be told apart on the shared stream.
+type prefixed struct {
+	mu  sync.Mutex
+	w   io.Writer
+	p   []byte
+	mid bool // the last write ended inside a line
+}
+
+func (p *prefixed) Write(b []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []byte
+	for _, line := range bytes.SplitAfter(b, []byte("\n")) {
+		if len(line) == 0 {
+			continue
+		}
+		if !p.mid {
+			out = append(out, p.p...)
+		}
+		out = append(out, line...)
+		p.mid = line[len(line)-1] != '\n'
+	}
+	_, err := p.w.Write(out)
+	return len(b), err
 }
 
 // serve runs one gateway for every configured server with a command (spec 009).
@@ -122,8 +150,9 @@ func serve(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		servers = append(servers, srv)
 		argv := s.Command
+		errs := &prefixed{w: stderr, p: []byte("[" + id + "] ")}
 		ups = append(ups, aggregate.Upstream{ID: id, Run: func(ctx context.Context, in io.Reader, out io.Writer) (int, error) {
-			code, err := proxy.Run(ctx, srv.Options, argv, in, out, stderr)
+			code, err := proxy.Run(ctx, srv.Options, argv, in, out, errs)
 			if err != nil {
 				srv.Audit.Write(audit.Record{Event: "stop", ServerID: id, Reason: "internal_error"})
 			}
@@ -136,7 +165,7 @@ func serve(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	defer gw.Close()
 	code, err := aggregate.Run(ctx, aggregate.Options{Upstreams: ups, Audit: gw, MaxMessage: cfg.Limits.MaxMessageBytes, MaxDepth: cfg.Limits.MaxDepth,
-		ConfigDigest: cfgDigest, Version: version, Timeout: cfg.Limits.GatewayRequestTimeout.Duration}, stdin, stdout)
+		ConfigDigest: cfgDigest, Version: version, Timeout: cfg.Limits.GatewayRequestTimeout.Duration, RestartLimit: cfg.Limits.RestartLimit}, stdin, stdout)
 	if err != nil {
 		fmt.Fprintln(stderr, "bulwark:", err)
 	}
