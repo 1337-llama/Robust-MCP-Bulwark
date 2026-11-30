@@ -16,8 +16,13 @@
         "name": {"type": "string"},
         "pin_status": {"type": "string", "enum": ["approved", "pending", "rejected", "missing"]},
         "arg_roles": {"type": "object", "additionalProperties": {"type": "string", "enum": ["fs_path", "egress_url", "recipient"]}},
-        "annotations": {"type": "object"}
+        "annotations": {"type": "object"},
+        "labels": {"type": "array", "items": {"enum": ["private_source", "untrusted_source", "egress_sink"]}}
       }
+    },
+    "session": {
+      "type": "object", "additionalProperties": false, "required": ["taint"],
+      "properties": {"taint": {"type": "array", "items": {"enum": ["private", "untrusted"]}}}
     },
     "arguments": {"type": "object"},
     "request": {

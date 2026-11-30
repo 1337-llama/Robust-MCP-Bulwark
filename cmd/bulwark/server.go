@@ -70,7 +70,8 @@ func newServer(ctx context.Context, cfg *config.Config, id, mode, stateDir strin
 		pins,
 		&pipeline.Secrets{Requests: cfg.Secrets.Requests, Results: cfg.Secrets.Results}, // spec 007: before the policy
 		pipeline.Inspect{Analyzers: set},
-		&pipeline.Policy{Engine: engine, Store: pins.Store, ServerID: id, CommandDigest: digest, Roles: cfg.Servers[id].ArgRoles, Observed: pins.Observed},
+		&pipeline.Policy{Engine: engine, Store: pins.Store, ServerID: id, CommandDigest: digest, Roles: cfg.Servers[id].ArgRoles, Observed: pins.Observed,
+			Taint: tset, Labels: cfg.Servers[id].Labels},
 		&pipeline.Taint{Set: tset, Labels: cfg.Servers[id].Labels, Max: cfg.Limits.MaxOutstandingRequests, // spec 010: last, after the policy (AC-7)
 			Event: func(e string, rid *jsonrpc.Value, d map[string]any) {
 				aw.Write(audit.Record{Event: e, ServerID: id, JSONRPCID: jsonrpc.Serialize(rid), Detail: d})

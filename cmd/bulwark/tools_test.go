@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -278,5 +280,37 @@ func TestToolsListNoObservation(t *testing.T) {
 	f := newFixture(t)
 	if code, _, errs := f.run(t, "list"); code != 1 || !strings.Contains(errs, "no observation yet") {
 		t.Fatalf("%d %s", code, errs)
+	}
+}
+
+// Verifies: FR-042 (spec 010 AC-11: the LABELS column, JSON labels, and the two warnings; exit codes unchanged)
+func TestToolsListLabels(t *testing.T) {
+	f := newFixture(t)
+	os.WriteFile(filepath.Join(f.dir, "config.yaml"), []byte("version: 1\nservers:\n  s:\n    labels:\n      tools: {a: [private_source], ghost: [egress_sink]}\n"), 0o600)
+	f.observe(t, map[string]string{"a": toolA, "b": strings.Replace(toolA, `"a"`, `"b"`, 1)})
+	code, out, errs := f.run(t, "list")
+	if code != 3 {
+		t.Errorf("exit code %d: labels must not change it", code)
+	}
+	if !strings.Contains(out, "LABELS") || !regexp.MustCompile(`(?m)^a .*private_source`).MatchString(out) || !regexp.MustCompile(`(?m)^b .*unlabeled`).MatchString(out) {
+		t.Errorf("table:\n%s", out)
+	}
+	if !strings.Contains(errs, "taint.unlabeled: 1 tools have no labels and count as untrusted sources and egress sinks") || !strings.Contains(errs, "labels.unknown_item: ghost") {
+		t.Errorf("warnings: %s", errs)
+	}
+	_, js, _ := f.run(t, "list", "--json")
+	var listed struct{ Items []Row }
+	json.Unmarshal([]byte(js), &listed)
+	got := map[string][]string{}
+	for _, r := range listed.Items {
+		if r.Kind == "tool" {
+			got[r.Name] = r.Labels
+			if r.Unlabeled != (r.Name == "b") {
+				t.Errorf("%s: unlabeled = %v", r.Name, r.Unlabeled)
+			}
+		}
+	}
+	if !reflect.DeepEqual(got, map[string][]string{"a": {"private_source"}, "b": {"egress_sink", "untrusted_source"}}) {
+		t.Errorf("json labels %v", got)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/policy"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/registry"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/taint"
 )
 
 // Policy evaluates the operator's Rego policy on every tools/call that reaches
@@ -17,6 +18,8 @@ type Policy struct {
 	ServerID, CommandDigest string
 	Roles                   map[string]map[string]string // tool -> argument -> role (configuration)
 	Observed                *registry.ObservedStore      // the tools' current findings, as policy input
+	Taint                   *taint.Set                   // session.taint (spec 010 AC-9); nil: empty
+	Labels                  taint.Labels                 // tool.labels
 }
 
 func (*Policy) Name() string { return "policy" }
@@ -43,6 +46,10 @@ func (p *Policy) Handle(ctx context.Context, m *jsonrpc.Message, _ Direction, s 
 				c.Findings = append(c.Findings, map[string]any{"analyzer": f.Analyzer, "rule": f.Rule, "severity": f.Severity, "location": f.Location})
 			}
 		}
+	}
+	c.Labels, _ = p.Labels.For("tools/call", name)
+	if p.Taint != nil {
+		c.Taint = p.Taint.Sorted()
 	}
 	dec := p.Engine.Decide(ctx, policy.Input(c))
 	if s.Detail == nil {

@@ -69,3 +69,35 @@ func TestInput(t *testing.T) {
 		t.Error("the schema must reject an unknown field")
 	}
 }
+
+// Verifies: FR-042 (spec 010 AC-9: session.taint and tool.labels are always sent, sorted; a v0.1 input without them still validates)
+func TestTaintInput(t *testing.T) {
+	in := Input(Call{ServerID: "mail", Tool: "send", PinStatus: "approved", Revision: "2026-07-28", Mode: "enforce",
+		Taint: []string{"untrusted", "private"}, Labels: []string{"egress_sink"}})
+	if got := j(in["session"]) + " " + j(in["tool"].(map[string]any)["labels"]); got != `{"taint":["private","untrusted"]} ["egress_sink"]` {
+		t.Errorf("got %s", got)
+	}
+	if got := j(Input(Call{Tool: "t"})["session"]); got != `{"taint":[]}` {
+		t.Errorf("an empty set is an empty list: %s", got)
+	}
+	var schema jsonschema.Schema
+	if err := json.Unmarshal(schemas.PolicyInput, &schema); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := schema.Resolve(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, v := range map[string]any{"v0.2": in, "v0.1": func() map[string]any {
+		m := Input(Call{Tool: "t", PinStatus: "missing", Mode: "warn"})
+		delete(m, "session")
+		delete(m["tool"].(map[string]any), "labels")
+		return m
+	}()} {
+		var generic any
+		json.Unmarshal([]byte(j(v)), &generic)
+		if err := resolved.Validate(generic); err != nil {
+			t.Errorf("%s input does not validate: %v", name, err)
+		}
+	}
+}

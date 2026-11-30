@@ -2,13 +2,18 @@ package pipeline
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/policy"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/registry"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/taint"
 )
 
@@ -251,5 +256,41 @@ func TestTaintAmbiguousURI(t *testing.T) {
 	}
 	if len(*events) != 1 || (*events)[0].event != "taint.ambiguous_uri" {
 		t.Errorf("events %+v", *events)
+	}
+}
+
+// Verifies: FR-042 (spec 010 AC-9: the policy sees the live taint set and the tool's effective labels)
+func TestTaintPolicyInput(t *testing.T) {
+	d := t.TempDir()
+	os.WriteFile(filepath.Join(d, "p.rego"), []byte(`package bulwark.authz
+deny contains "no-sink-after-untrusted" if { "untrusted" in input.session.taint; "egress_sink" in input.tool.labels }
+`), 0o600)
+	e, err := policy.Load([]string{d}, true, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var set taint.Set
+	store := registry.Store{Path: filepath.Join(t.TempDir(), "pins.json")}
+	store.Update(func(f *registry.File) error {
+		for _, n := range []string{"send", "read_note"} {
+			registry.Approve(f, n, "x", map[string]any{"name": n}, nil, time.Unix(0, 0))
+		}
+		return nil
+	})
+	p := &Policy{Engine: e, Store: store, ServerID: "mail", Taint: &set,
+		Labels: taint.Labels{Tools: map[string][]string{"read_note": {taint.PrivateSource}}}}
+	call := func(name string) Result {
+		return Chain{p}.Run(context.Background(), msg(t, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+name+`","arguments":{}}}`),
+			ClientToServer, &Session{Mode: "enforce", Revision: "2026-07-28"})
+	}
+	if r := call("send"); r.Verdict != Forward {
+		t.Fatalf("no taint yet: %+v", r)
+	}
+	set.Add(taint.Untrusted)
+	if r := call("send"); r.Verdict != Block || !reflect.DeepEqual(r.Controls, []string{"policy:no-sink-after-untrusted"}) {
+		t.Errorf("an unlabeled tool is a sink once untrusted is set: %+v", r)
+	}
+	if r := call("read_note"); r.Verdict != Forward {
+		t.Errorf("a labeled non-sink still runs: %+v", r)
 	}
 }

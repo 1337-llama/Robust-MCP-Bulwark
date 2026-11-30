@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/url" // a parser only: it opens nothing (spec 002 AC-32 bans net, net/http, net/rpc)
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
@@ -22,6 +23,8 @@ type Call struct {
 	InputResponses          *jsonrpc.Value
 	Mode                    string
 	Findings                []map[string]any
+	Taint                   []string // the session taint set (spec 010 AC-9)
+	Labels                  []string // the tool's effective labels
 }
 
 // ToAny converts a parsed JSON value into the plain Go values OPA takes.
@@ -137,7 +140,8 @@ func Input(c Call) map[string]any {
 	}
 	return map[string]any{
 		"server":    map[string]any{"id": c.ServerID, "command_digest": c.CommandDigest},
-		"tool":      map[string]any{"name": c.Tool, "pin_status": c.PinStatus, "arg_roles": roles, "annotations": ann},
+		"tool":      map[string]any{"name": c.Tool, "pin_status": c.PinStatus, "arg_roles": roles, "annotations": ann, "labels": sorted(c.Labels)},
+		"session":   map[string]any{"taint": sorted(c.Taint)},
 		"arguments": args,
 		"request":   map[string]any{"revision": c.Revision, "is_retry": c.IsRetry, "input_responses": ToAny(c.InputResponses)},
 		"derived": map[string]any{"fs_path": derived["fs_path"], "egress_url": derived["egress_url"], "recipient": derived["recipient"],
@@ -145,6 +149,17 @@ func Input(c Call) map[string]any {
 		"findings": findings,
 		"mode":     c.Mode,
 	}
+}
+
+// sorted returns a sorted copy, never nil, as a list OPA can range over.
+func sorted(s []string) []any {
+	c := slices.Clone(s)
+	slices.Sort(c)
+	out := make([]any, len(c))
+	for i, v := range c {
+		out[i] = v
+	}
+	return out
 }
 
 // argsBytes is the serialized size of the arguments; omitted arguments (allowed
