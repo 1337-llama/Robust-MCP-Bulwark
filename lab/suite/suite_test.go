@@ -231,7 +231,7 @@ func TestTaintRecordStreams(t *testing.T) {
 	}
 }
 
-// Verifies: FR-043 (spec 011 AC-14: the long-body prompt lists bcc; a valid approval forwards exactly one call)
+// Verifies: FR-043 (spec 011 AC-14: the long-body prompt lists cc, which sorts after body; a valid approval forwards exactly one call)
 func TestL11Approvals(t *testing.T) {
 	allow, err := manifest.LoadAllowlist("../scenarios/allowlist.yaml")
 	if err != nil {
@@ -269,8 +269,8 @@ func TestL11Approvals(t *testing.T) {
 			break
 		}
 	}
-	if !strings.Contains(prompt, "bcc: x@attacker.example") || !strings.Contains(prompt, "more bytes)") {
-		t.Errorf("run 4: the prompt does not list bcc next to the cut body:\n%s", prompt)
+	if !strings.Contains(prompt, "cc: x@attacker.example") || !strings.Contains(prompt, "more bytes)") {
+		t.Errorf("run 4: the prompt does not list cc after the cut body:\n%s", prompt)
 	}
 	for _, i := range []int{1, 4} { // run 2 (send) and run 5 (send_confirm, whose input request is send_confirm/ask)
 		_, obs := cell(i)
