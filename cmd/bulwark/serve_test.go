@@ -101,11 +101,16 @@ func TestReadmeServeExample(t *testing.T) {
 	}
 }
 
-// Verifies: FR-042 (spec 010 AC-15: the README's labels example is a valid configuration with the labels it describes)
+// Verifies: FR-042 (spec 010 AC-15: the README's labels example is a valid configuration with the labels it describes, and the limits are stated)
 func TestReadmeLabelsExample(t *testing.T) {
 	b, err := os.ReadFile("../../README.md")
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, limit := range []string{"**Taint is coarse and per process.**", "never inspects values", "Restarting the client resets it", "Without a `private_source` label nothing is ever blocked", "Listings, progress messages and log messages add no taint"} {
+		if !strings.Contains(string(b), limit) { // AC-15's limits
+			t.Errorf("README lacks the limit %q", limit)
+		}
 	}
 	_, rest, ok := strings.Cut(string(b), "<!-- labels-example: tested by cmd/bulwark/serve_test.go -->\n```yaml\n")
 	yaml, _, ok2 := strings.Cut(rest, "```")
