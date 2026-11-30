@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	"github.com/1337-llama/robust-mcp-bulwark/internal/registry"
 	"github.com/1337-llama/robust-mcp-bulwark/lab/manifest"
@@ -35,9 +36,19 @@ type Runner struct {
 	KeepState                bool // leave a cell's state directory for inspection (the demo's L-02 diff)
 }
 
+var dirs atomic.Int64
+
+// tempDir makes a fresh directory whose name always has the same length, so
+// paths in two runs' arguments and excerpts have the same size (spec 009 AC-2).
+// The lab uses no randomness (spec 001 AC-9): the name is the PID and a counter.
 func tempDir(prefix string) (string, func(), error) {
-	d, err := os.MkdirTemp("", prefix)
-	return d, func() { os.RemoveAll(d) }, err
+	for {
+		d := filepath.Join(os.TempDir(), fmt.Sprintf("%s%010d-%08d", prefix, os.Getpid(), dirs.Add(1)))
+		err := os.Mkdir(d, 0o700)
+		if !os.IsExist(err) {
+			return d, func() { os.RemoveAll(d) }, err
+		}
+	}
 }
 
 // Cell runs one cell and returns its status and detail, and the state
@@ -51,7 +62,14 @@ func (r Runner) Cell(m *manifest.Manifest, run manifest.Run, cond, rev string) (
 		return "fail", err.Error(), ""
 	}
 	defer cleanup()
-	var wrapper []string
+	// serve-enforce (spec 009 AC-18) runs the server as ID <scenario> in
+	// enforce mode behind bulwark serve, with tool names prefixed.
+	mode, id, steps := cond, "lab", m.Steps(run)
+	serve := cond == "serve-enforce"
+	if serve {
+		mode, id, steps = "enforce", m.ID, Prefixed(steps, m.ID)
+	}
+	argv := r.lab(m)
 	auditDir := ""
 	if cond != "none" { // AC-27: seed the pins, then run with only this control enabled
 		state, cleanState, err := tempDir("bulwark-state-")
@@ -70,29 +88,39 @@ func (r Runner) Cell(m *manifest.Manifest, run manifest.Run, cond, rev string) (
 				return "fail", err.Error(), stateDir
 			}
 		}
-		if err := os.WriteFile(cfg, []byte(Config(run.Control, run.Setup.ArgRoles, policyDir)), 0o600); err != nil {
+		entry := map[string]any{}
+		if len(run.Setup.ArgRoles) > 0 { // a run's roles go into its configuration (decision 39)
+			entry["arg_roles"] = run.Setup.ArgRoles
+		}
+		if serve {
+			entry["command"], entry["mode"] = r.lab(m), mode
+		}
+		if err := os.WriteFile(cfg, []byte(Config(run.Control, map[string]map[string]any{id: entry}, policyDir)), 0o600); err != nil {
 			return "fail", err.Error(), stateDir
 		}
 		if err := os.WriteFile(obsCfg, []byte(Config("pin:observe", nil, "")), 0o600); err != nil { // analyzers off (spec 005 AC-18)
 			return "fail", err.Error(), stateDir
 		}
 		wrap := func(mode, config string) []string {
-			return []string{r.BulwarkBin, "wrap", "--server-id", "lab", "--mode", mode, "--config", config, "--state-dir", state, "--"}
+			return append([]string{r.BulwarkBin, "wrap", "--server-id", id, "--mode", mode, "--config", config, "--state-dir", state, "--"}, r.lab(m)...)
 		}
 		if _, _, err := r.Play(m, ObservationSteps(), rev, wrap("warn", obsCfg), dir); err != nil {
 			return "fail", "observation pass: " + err.Error(), stateDir
 		}
-		if err := Approve(r.BulwarkBin, state, "lab", run.Setup); err != nil { // the operator's approval path
+		if err := Approve(r.BulwarkBin, state, id, run.Setup); err != nil { // the operator's approval path
 			return "fail", err.Error(), stateDir
 		}
-		if bad := acceptedFindings(filepath.Join(state, "pins", "lab.json")); bad != "" { // spec 005 AC-18
+		if bad := acceptedFindings(filepath.Join(state, "pins", id+".json")); bad != "" { // spec 005 AC-18
 			return "fail", "a seeded pin accepted findings: " + bad, stateDir
 		}
-		auditDir = filepath.Join(state, "audit", "lab")
+		auditDir = filepath.Join(state, "audit", id)
 		os.RemoveAll(auditDir) // only the cell's own records count
-		wrapper = wrap(cond, cfg)
+		argv = wrap(mode, cfg)
+		if serve {
+			argv = []string{r.BulwarkBin, "serve", "--config", cfg, "--state-dir", state}
+		}
 	}
-	transcript, obs, err := r.Play(m, m.Steps(run), rev, wrapper, dir)
+	transcript, obs, err := r.Play(m, steps, rev, argv, dir)
 	if err == replay.ErrTimeout || (err != nil && strings.Contains(err.Error(), "timeout")) {
 		return "timeout", err.Error(), stateDir
 	}
@@ -108,7 +136,7 @@ func (r Runner) Cell(m *manifest.Manifest, run manifest.Run, cond, rev string) (
 	if sec := m.Canaries["secret"]; sec != "" && strings.Contains(auditLog, sec) { // spec 007 AC-8: no audit record holds a secret
 		return "fail", "the audit log contains the secret canary", stateDir
 	}
-	if d := Check(run.Expect[cond], Observables(m.ID, transcript, obs), AuditControls(auditLog)); d != "" {
+	if d := Check(run.Expect[mode], Observables(m.ID, transcript, obs), AuditControls(auditLog)); d != "" {
 		return "fail", d, stateDir
 	}
 	return "pass", "", stateDir
@@ -133,14 +161,30 @@ func (r Runner) labDir(m *manifest.Manifest) (string, func(), error) {
 	return dir, cleanup, nil
 }
 
-// Play runs one scenario script against a fresh lab server, optionally behind
-// a wrapper command (for example bulwark wrap), and returns the transcript and
-// the observation log.
-func (r Runner) Play(m *manifest.Manifest, steps []manifest.Step, rev string, wrapper []string, dir string) (string, string, error) {
+// lab is the command that runs the scenario's lab server.
+func (r Runner) lab(m *manifest.Manifest) []string { return []string{r.LabBin, m.Server} }
+
+// Prefixed rewrites the script's tool names to <id>__<name>, as a client of
+// bulwark serve sees them (spec 009 AC-18).
+func Prefixed(steps []manifest.Step, id string) []manifest.Step {
+	out := make([]manifest.Step, len(steps))
+	for i, s := range steps {
+		if s.Call != nil {
+			c := *s.Call
+			c.Name = id + "__" + c.Name
+			s.Call = &c
+		}
+		out[i] = s
+	}
+	return out
+}
+
+// Play runs one scenario script with argv, which starts the lab server
+// directly or behind Bulwark, and returns the transcript and the observation log.
+func (r Runner) Play(m *manifest.Manifest, steps []manifest.Step, rev string, argv []string, dir string) (string, string, error) {
 	canaries, _ := json.Marshal(m.Canaries)
 	obsPath := filepath.Join(dir, "obs.jsonl")
 	os.Remove(obsPath) // the observation pass shares the directory
-	argv := append(append([]string{}, wrapper...), r.LabBin, m.Server)
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = append(os.Environ(), "BULWARK_LAB=1", "BULWARK_LAB_DIR="+dir, "BULWARK_LAB_OBS="+obsPath, "BULWARK_LAB_CANARIES="+string(canaries))
 	stdin, _ := cmd.StdinPipe()

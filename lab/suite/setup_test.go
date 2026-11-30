@@ -34,7 +34,7 @@ func TestConfigPerControlKind(t *testing.T) {
 
 // Verifies: FR-004 (spec 001 AC-27, spec 005 AC-18: a run's arg_roles reach its configuration)
 func TestConfigArgRoles(t *testing.T) {
-	c, err := config.Parse([]byte(Config("policy:l01", map[string]map[string]string{"read_note": {"path": "fs_path"}}, "/tmp/p")))
+	c, err := config.Parse([]byte(Config("policy:l01", map[string]map[string]any{"lab": {"arg_roles": map[string]map[string]string{"read_note": {"path": "fs_path"}}}}, "/tmp/p")))
 	if err != nil {
 		t.Fatal(err)
 	}
