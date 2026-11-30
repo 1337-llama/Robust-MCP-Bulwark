@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
+	"slices"
 
 	"github.com/1337-llama/robust-mcp-bulwark/internal/broker"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
@@ -64,6 +65,10 @@ func (p *Policy) Handle(ctx context.Context, m *jsonrpc.Message, _ Direction, s 
 	if dec.Outcome == "allow" {
 		return Forward, m, nil, nil, nil
 	}
+	if dec.Outcome == "approval_required" && s.Approval != nil && covers(s.Approval, dec.Ask) {
+		s.Detail["approved_by"], s.Detail["approved_policies"] = "broker", dec.Ask // only this ask becomes allow (spec 011 AC-11)
+		return Forward, m, nil, nil, nil
+	}
 	if dec.Outcome == "approval_required" && p.Broker != nil && eligible(m, s) {
 		s.Ask = dec.Ask // left to the broker's prompt, after the taint check (spec 011 AC-3)
 		return Forward, m, nil, nil, nil
@@ -89,4 +94,14 @@ func pinned(snapshot any) (map[string]any, []string) {
 	}
 	json.Unmarshal(b, &t)
 	return t.Annotations, t.InputSchema.Required
+}
+
+// covers reports whether every ask ID is among the approved ones.
+func covers(approved, ask []string) bool {
+	for _, id := range ask {
+		if !slices.Contains(approved, id) {
+			return false
+		}
+	}
+	return true
 }

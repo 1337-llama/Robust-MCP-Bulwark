@@ -50,6 +50,7 @@ type Session struct {
 	Method   string         // the request's method; for a response, the method it answers
 	Detail   map[string]any // extra fields for this message's audit record
 	Ask      []string       // policy IDs of an ask the broker will put to the user (spec 011 AC-2)
+	Approval []string       // policy IDs an accepted broker retry signed (AC-11)
 }
 
 type Interceptor interface {

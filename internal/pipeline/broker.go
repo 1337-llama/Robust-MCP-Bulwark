@@ -1,12 +1,14 @@
 package pipeline
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/1337-llama/robust-mcp-bulwark/internal/broker"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/canon"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/termsafe"
@@ -95,4 +97,104 @@ func promptReply(m *jsonrpc.Message, message, token string) (*jsonrpc.Message, e
 // promptRecord is the detail of a broker_prompt record (AC-6). It never holds the token.
 func promptRecord(tool string, policies []string, argsMAC string, exp time.Time) map[string]any {
 	return map[string]any{"tool": tool, "policies": policies, "args_mac": argsMAC, "expires": exp.UTC().Format(time.RFC3339)}
+}
+
+// arguments returns a call's arguments, or null when it has none, so Mint and
+// Check digest the same value.
+func arguments(params *jsonrpc.Value) *jsonrpc.Value {
+	if a := params.Get("arguments"); a != nil {
+		return a
+	}
+	return &jsonrpc.Value{Kind: jsonrpc.Null}
+}
+
+// BrokerRetry handles a retry that carries Bulwark's own requestState
+// (spec 011 AC-8, AC-9, AC-12). It runs first on the request path, so the
+// MRTR check of spec 006 never sees Bulwark's round trip.
+type BrokerRetry struct {
+	Broker   *broker.Broker
+	ServerID string
+}
+
+func (*BrokerRetry) Name() string { return "broker_retry" }
+
+func (x *BrokerRetry) Match(m *jsonrpc.Message, d Direction, _ *Session) bool {
+	if x.Broker == nil || d != ClientToServer || m.Kind != jsonrpc.Request || m.Method != "tools/call" {
+		return false
+	}
+	st := m.Root.Get("params").Get("requestState")
+	return st != nil && st.Kind == jsonrpc.String && strings.HasPrefix(st.Str, broker.Prefix)
+}
+
+func (x *BrokerRetry) Handle(_ context.Context, m *jsonrpc.Message, _ Direction, s *Session) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
+	params := m.Root.Get("params")
+	var a broker.Answer
+	ans := params.Get("inputResponses").Get("bulwark.approve")
+	if v := ans.Get("action"); v != nil && v.Kind == jsonrpc.String {
+		a.Action = v.Str
+	}
+	if v := ans.Get("content").Get("approve"); v != nil && v.Kind == jsonrpc.Bool {
+		a.Approve = v.Bool
+	}
+	policies, control := x.Broker.Check(params.Get("requestState").Str, x.ServerID, target("tools/call", params), arguments(params), a)
+	if control != "" && s.Mode == "enforce" {
+		reply, err := blockReply(m, control, s.Revision)
+		return Block, reply, nil, []string{control}, err
+	}
+	var controls []string
+	if control != "" { // warn, learn: recorded, and the original call forwarded
+		controls = []string{control}
+	} else {
+		s.Approval = policies
+	}
+	return Modify, stripRetry(m), nil, controls, nil
+}
+
+// stripRetry is the original call: the retry without inputResponses and requestState (AC-12).
+func stripRetry(m *jsonrpc.Message) *jsonrpc.Message {
+	root := &jsonrpc.Value{Kind: jsonrpc.Object}
+	for _, mem := range m.Root.Members {
+		if mem.Name == "params" {
+			p := &jsonrpc.Value{Kind: jsonrpc.Object}
+			for _, pm := range mem.Value.Members {
+				if pm.Name != "inputResponses" && pm.Name != "requestState" {
+					p.Members = append(p.Members, pm)
+				}
+			}
+			mem = jsonrpc.Member{Name: "params", Value: p}
+		}
+		root.Members = append(root.Members, mem)
+	}
+	return &jsonrpc.Message{Kind: m.Kind, ID: m.ID, Method: m.Method, Root: root}
+}
+
+// BrokerPrompt answers a call whose ask the broker puts to the user (AC-4 to
+// AC-6). It runs after Taint, so a call taint blocks is never prompted (AC-3).
+type BrokerPrompt struct {
+	Broker   *broker.Broker
+	ServerID string
+	MAC      func([]byte) string                                     // the audit log's argument MAC
+	Event    func(event string, id *jsonrpc.Value, d map[string]any) // writes a record to this server's stream
+}
+
+func (*BrokerPrompt) Name() string { return "broker_prompt" }
+
+func (x *BrokerPrompt) Match(m *jsonrpc.Message, d Direction, s *Session) bool {
+	return x.Broker != nil && d == ClientToServer && m.Kind == jsonrpc.Request && m.Method == "tools/call" && s.Ask != nil
+}
+
+func (x *BrokerPrompt) Handle(_ context.Context, m *jsonrpc.Message, _ Direction, s *Session) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
+	params := m.Root.Get("params")
+	name, args := target("tools/call", params), arguments(params)
+	message, ok := promptMessage(x.ServerID, name, s.Ask, args)
+	if !ok {
+		reply, err := blockReply(m, "broker:approval_too_large", s.Revision)
+		return Block, reply, nil, []string{"broker:approval_too_large"}, err
+	}
+	token, exp := x.Broker.Mint(x.ServerID, name, args, s.Ask)
+	if x.Event != nil {
+		x.Event("broker_prompt", m.ID, promptRecord(name, s.Ask, x.MAC(canon.Bytes(args)), exp))
+	}
+	reply, err := promptReply(m, message, token)
+	return Block, reply, nil, nil, err
 }
