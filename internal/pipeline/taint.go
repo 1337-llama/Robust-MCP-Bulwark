@@ -73,7 +73,9 @@ func (x *Taint) Handle(_ context.Context, m *jsonrpc.Message, d Direction, s *Se
 		x.track(m, item, labels)
 		return Forward, m, f, []string{"taint:trifecta"}, nil
 	}
-	x.track(m, item, labels)
+	if s.Ask == nil { // a call the broker answers itself gets no upstream response (spec 011)
+		x.track(m, item, labels)
+	}
 	return Forward, m, nil, nil, nil
 }
 

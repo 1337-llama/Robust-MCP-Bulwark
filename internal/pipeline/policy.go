@@ -3,7 +3,9 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
+	"slices"
 
+	"github.com/1337-llama/robust-mcp-bulwark/internal/broker"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/policy"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/registry"
@@ -20,6 +22,7 @@ type Policy struct {
 	Observed                *registry.ObservedStore      // the tools' current findings, as policy input
 	Taint                   *taint.Set                   // session.taint (spec 010 AC-9); nil: empty
 	Labels                  taint.Labels                 // tool.labels
+	Broker                  *broker.Broker               // nil: off, and an ask stays v0.1's deny (spec 011 AC-2)
 }
 
 func (*Policy) Name() string { return "policy" }
@@ -62,6 +65,14 @@ func (p *Policy) Handle(ctx context.Context, m *jsonrpc.Message, _ Direction, s 
 	if dec.Outcome == "allow" {
 		return Forward, m, nil, nil, nil
 	}
+	if dec.Outcome == "approval_required" && s.Approval != nil && covers(s.Approval, dec.Ask) {
+		s.Detail["approved_by"], s.Detail["approved_policies"] = "broker", dec.Ask // only this ask becomes allow (spec 011 AC-11)
+		return Forward, m, nil, nil, nil
+	}
+	if dec.Outcome == "approval_required" && p.Broker != nil && eligible(m, s) {
+		s.Ask = dec.Ask // left to the broker's prompt, after the taint check (spec 011 AC-3)
+		return Forward, m, nil, nil, nil
+	}
 	if s.Mode != "enforce" { // warn, learn: forwarded, with the decision and controls recorded (AC-8)
 		return Forward, m, nil, dec.Controls, nil
 	}
@@ -83,4 +94,14 @@ func pinned(snapshot any) (map[string]any, []string) {
 	}
 	json.Unmarshal(b, &t)
 	return t.Annotations, t.InputSchema.Required
+}
+
+// covers reports whether every ask ID is among the approved ones.
+func covers(approved, ask []string) bool {
+	for _, id := range ask {
+		if !slices.Contains(approved, id) {
+			return false
+		}
+	}
+	return true
 }
