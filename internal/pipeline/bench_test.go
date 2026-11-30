@@ -204,8 +204,9 @@ func TestLatencyGate(t *testing.T) {
 			t0 := time.Now()
 			res := process(chain, w, l, s)
 			samples = append(samples, time.Since(t0))
-			if bytes.Contains(l, []byte(`"method":"tools/call"`)) && !slices.Equal(res.Controls, []string{"taint:trifecta"}) && (res.Verdict == Block || len(res.Controls) > 0) {
-				missed++ // neither blocked by taint nor forwarded past it (an accepted retry is forwarded stripped, as Modify)
+			forwarded := res.Verdict == Forward || (res.Verdict == Modify && bytes.Contains(l, []byte(`"requestState"`))) // only an accepted retry is forwarded stripped, as Modify
+			if bytes.Contains(l, []byte(`"method":"tools/call"`)) && !slices.Equal(res.Controls, []string{"taint:trifecta"}) && (!forwarded || len(res.Controls) > 0) {
+				missed++ // neither blocked by taint nor forwarded past it
 			}
 		}
 	}
