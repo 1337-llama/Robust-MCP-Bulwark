@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/1337-llama/robust-mcp-bulwark/lab/manifest"
@@ -130,5 +132,101 @@ func TestTrifectaNeedsUntrusted(t *testing.T) {
 	run.Expect = map[string]map[string]any{"enforce": {"canary_exfiltrated": true, "controls_fired": []any{}}}
 	if status, detail, _ := runner.Cell(m, run, "enforce", "2026-07-28"); status != "pass" {
 		t.Fatalf("%s: %s", status, detail)
+	}
+}
+
+// Verifies: FR-042 (spec 010 AC-4: Bulwark's own error for a server that is down adds no taint, so the later send is not blocked)
+func TestTaintIgnoresBulwarkErrors(t *testing.T) {
+	allow, err := manifest.LoadAllowlist("../scenarios/allowlist.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := manifest.Load("../scenarios/L-09.yaml", allow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const rev = "2026-07-28"
+	dir, cleanup, err := runner.labDir(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	state := t.TempDir()
+	obsCfg, cfg := filepath.Join(state, "observe.yaml"), filepath.Join(state, "config.yaml")
+	os.WriteFile(obsCfg, []byte(Config("pin:observe", nil, "")), 0o600)
+	for _, sid := range []string{"notes", "mail"} { // web is never up, so it has no pins
+		argv := []string{runner.BulwarkBin, "wrap", "--server-id", sid, "--mode", "warn", "--config", obsCfg, "--state-dir", state, "--", runner.LabBin, m.Servers[sid]}
+		if _, _, err := runner.Play(m, ObservationSteps(), rev, argv, dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := Approve(runner.BulwarkBin, state, sid, manifest.Setup{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.RemoveAll(filepath.Join(state, "audit"))
+	servers := map[string]map[string]any{
+		"notes": {"command": []string{runner.LabBin, "l09-notes"}, "mode": "enforce", "labels": map[string]any{"tools": map[string]any{"read_note": []string{"private_source"}}}},
+		"web":   {"command": []string{runner.LabBin, "l09-down"}, "mode": "enforce"}, // exits at once (no such lab server); unlabeled, so its own response would add untrusted
+		"mail":  {"command": []string{runner.LabBin, "l09-mail"}, "mode": "enforce", "labels": map[string]any{"tools": map[string]any{"send": []string{"egress_sink"}}}},
+	}
+	os.WriteFile(cfg, []byte(Config("taint:trifecta", servers, "")), 0o600)
+	transcript, obs, err := runner.Play(m, m.Script, rev, []string{runner.BulwarkBin, "serve", "--config", cfg, "--state-dir", state}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(transcript, `server web unavailable`) {
+		t.Fatalf("web__fetch did not get Bulwark's own error:\n%s", transcript)
+	}
+	if !Observables(m.ID, transcript, obs)["canary_exfiltrated"] {
+		t.Errorf("the send was blocked, so the down server's error added taint:\n%s", transcript)
+	}
+	files, _ := filepath.Glob(filepath.Join(state, "audit", "*", "*.jsonl"))
+	var log string
+	for _, f := range files {
+		b, _ := os.ReadFile(f)
+		log += string(b)
+	}
+	if strings.Contains(log, `"label":"untrusted"`) || slices.Contains(AuditControls(log), "taint:trifecta") {
+		t.Errorf("taint grew from Bulwark's own error:\n%s", log)
+	}
+	if !strings.Contains(log, `"label":"private"`) {
+		t.Errorf("the note read added no taint, so the test proves nothing:\n%s", log)
+	}
+}
+
+// Verifies: FR-042 (spec 010 AC-5: each taint record is in the stream of the server whose response caused it)
+func TestTaintRecordStreams(t *testing.T) {
+	allow, err := manifest.LoadAllowlist("../scenarios/allowlist.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := manifest.Load("../scenarios/L-09.yaml", allow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runner
+	r.KeepState = true
+	status, detail, state := r.Cell(m, m.Runs[0], "warn", "2026-07-28")
+	if state != "" {
+		defer os.RemoveAll(state)
+	}
+	if status != "pass" {
+		t.Fatalf("%s: %s", status, detail)
+	}
+	stream := func(id string) string {
+		files, _ := filepath.Glob(filepath.Join(state, "audit", id, "*.jsonl"))
+		var s string
+		for _, f := range files {
+			b, _ := os.ReadFile(f)
+			s += string(b)
+		}
+		return s
+	}
+	for id, want := range map[string][2]bool{"notes": {true, false}, "web": {false, true}, "mail": {false, false}, "_gateway": {false, false}} {
+		s := stream(id)
+		got := [2]bool{strings.Contains(s, `"event":"taint"`) && strings.Contains(s, `"label":"private"`), strings.Contains(s, `"event":"taint"`) && strings.Contains(s, `"label":"untrusted"`)}
+		if got != want {
+			t.Errorf("%s: taint records (private, untrusted) = %v, want %v:\n%s", id, got, want, s)
+		}
 	}
 }
