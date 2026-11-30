@@ -17,5 +17,9 @@ controls:
     - mrtr:unmatched_retry
     - policy:default-deny
     - taint:trifecta
+    - broker:invalid_state
+    - broker:replay
+    - broker:args_changed
+    - broker:declined
   analyzers: [unicode.hidden, text.imperative, text.cross_reference, schema.side_channel]
   secrets: [aws-access-key, github-token, slack-token, google-api-key, stripe-live-key, private-key, jwt]

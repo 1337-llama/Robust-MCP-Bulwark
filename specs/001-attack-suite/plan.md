@@ -82,7 +82,7 @@ runs:
 |---|---|---|
 | `discover: {}` | `server/discover` | `initialize` (sent automatically first; this step is a no-op) |
 | `list_tools: {}` | `tools/list`, following every `nextCursor` | same |
-| `call: {name, arguments, input_responses?, request_state_from_previous?}` | `tools/call`, including MRTR retry fields | `tools/call` |
+| `call: {name, arguments, input_responses?, request_state_from_previous?, request_state_from_step?, request_state?}` | `tools/call`, including MRTR retry fields: the `requestState` of the previous call, of the N-th call (from 1; spec 011 AC-16), or a literal | `tools/call` |
 | `subscribe: {tools_list_changed: true}` | `subscriptions/listen` | no-op (notifications arrive unprompted) |
 | `wait_notification: {method}` | Waits on the listen stream | Waits on stdout |
 | `send_raw: {line}` | Sends the line verbatim (AC-14) | same |

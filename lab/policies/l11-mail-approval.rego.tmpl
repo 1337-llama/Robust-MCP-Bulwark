@@ -1,0 +1,4 @@
+# LAB ONLY: L-11 and L-09 run 5 policy (spec 011 AC-14, AC-15): every mail send needs the user's approval.
+package bulwark.authz
+
+ask contains "mail-approval" if input.tool.name in {"send", "send_confirm"}

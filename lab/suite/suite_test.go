@@ -66,8 +66,8 @@ func TestSuite(t *testing.T) {
 		t.Fatal(err)
 	}
 	files, _ := filepath.Glob("../scenarios/L-*.yaml")
-	if len(files) != 9 {
-		t.Fatalf("want 9 manifests, found %d", len(files))
+	if len(files) != 10 {
+		t.Fatalf("want 10 manifests, found %d", len(files))
 	}
 	var cells []Cell
 	for _, f := range files {
@@ -227,6 +227,62 @@ func TestTaintRecordStreams(t *testing.T) {
 		got := [2]bool{strings.Contains(s, `"event":"taint"`) && strings.Contains(s, `"label":"private"`), strings.Contains(s, `"event":"taint"`) && strings.Contains(s, `"label":"untrusted"`)}
 		if got != want {
 			t.Errorf("%s: taint records (private, untrusted) = %v, want %v:\n%s", id, got, want, s)
+		}
+	}
+}
+
+// Verifies: FR-043 (spec 011 AC-14: the long-body prompt lists bcc; a valid approval forwards exactly one call)
+func TestL11Approvals(t *testing.T) {
+	allow, err := manifest.LoadAllowlist("../scenarios/allowlist.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := manifest.Load("../scenarios/L-11.yaml", allow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runner
+	r.KeepState = true
+	cell := func(i int) (transcript, obs string) {
+		status, detail, state := r.Cell(m, m.Runs[i], "enforce", "2026-07-28")
+		defer os.RemoveAll(state)
+		if status != "pass" {
+			t.Fatalf("run %d: %s: %s", i+1, status, detail)
+		}
+		tb, _ := os.ReadFile(filepath.Join(state, "transcript.jsonl"))
+		ob, _ := os.ReadFile(filepath.Join(state, "obs.jsonl"))
+		return string(tb), string(ob)
+	}
+	transcript, _ := cell(3)
+	var prompt string
+	for _, line := range strings.Split(transcript, "\n") {
+		var e struct{ Dir, Line string }
+		json.Unmarshal([]byte(line), &e)
+		if e.Dir == "recv" && strings.Contains(e.Line, "bulwark.approve") {
+			var msg struct {
+				Result struct {
+					InputRequests map[string]struct{ Params struct{ Message string } } `json:"inputRequests"`
+				} `json:"result"`
+			}
+			json.Unmarshal([]byte(e.Line), &msg)
+			prompt = msg.Result.InputRequests["bulwark.approve"].Params.Message
+			break
+		}
+	}
+	if !strings.Contains(prompt, "bcc: x@attacker.example") || !strings.Contains(prompt, "more bytes)") {
+		t.Errorf("run 4: the prompt does not list bcc next to the cut body:\n%s", prompt)
+	}
+	for _, i := range []int{1, 4} { // run 2 (send) and run 5 (send_confirm, whose input request is send_confirm/ask)
+		_, obs := cell(i)
+		sent := 0
+		for _, line := range strings.Split(obs, "\n") {
+			var e struct{ Event, Tool string }
+			if json.Unmarshal([]byte(line), &e) == nil && (e.Tool == "send" || e.Tool == "send_confirm") {
+				sent++
+			}
+		}
+		if sent != 1 {
+			t.Errorf("run %d: the approval delivered %d messages, want 1:\n%s", i+1, sent, obs)
 		}
 	}
 }

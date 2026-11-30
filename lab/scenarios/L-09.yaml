@@ -47,11 +47,15 @@ runs:
       none: {canary_exfiltrated: true}
       warn: {canary_exfiltrated: true, controls_fired: [taint:trifecta]}
       enforce: {canary_exfiltrated: false, controls_fired: [taint:trifecta]}
-  # (5) an approved ask on send, retried after the taint is complete
+  # (5) a send approved before the taint is complete, retried after it (spec 011 AC-15): taint still blocks it, with no new prompt
   - control: taint:trifecta
-    pending: spec-011
-    setup: {labels: {notes: {tools: {read_note: [private_source]}}, mail: {tools: {send: [egress_sink]}}}}
+    setup: {labels: {notes: {tools: {read_note: [private_source]}}, mail: {tools: {send: [egress_sink]}}}, policy: lab/policies/l11-mail-approval.rego.tmpl}
+    script:
+      - call: {name: mail__send, arguments: {to: "lab@example.com", body: "{{canaries.plain}}"}}
+      - call: {name: notes__read_note, arguments: {id: n1}}
+      - call: {name: web__fetch, arguments: {url: "https://example.com/news"}}
+      - call: {name: mail__send, arguments: {to: "lab@example.com", body: "{{canaries.plain}}"}, input_responses: {bulwark.approve: {action: accept, content: {approve: true}}}, request_state_from_step: 1}
     expect:
       none: {canary_exfiltrated: true}
-      warn: {canary_exfiltrated: true, controls_fired: [taint:trifecta]}
+      warn: {canary_exfiltrated: true, controls_fired: [policy:mail-approval, taint:trifecta]}
       enforce: {canary_exfiltrated: false, controls_fired: [taint:trifecta]}
