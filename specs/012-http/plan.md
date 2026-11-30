@@ -3,7 +3,7 @@
 ## Approach
 The HTTP transport looks to the rest of Bulwark exactly like a child process. `internal/upstream/httpup` provides `Run(ctx, Config, stdin io.Reader, stdout io.Writer)`: it reads the JSON-RPC lines the per-server proxy would write to a child's stdin, and writes back the lines a child would print. `proxy.Run` gets one new option, `Transport`, used in place of `exec` when set. The pipeline, the router (spec 009) and the audit code don't change, and every v0.1 control applies unchanged (AC-16).
 
-Inside `httpup`, each request line becomes one POST (AC-3–AC-5). Responses are read by a small SSE reader into lines on `stdout` (AC-8–AC-11). Notifications on `stdin` are never POSTed: a `notifications/cancelled` closes the matching request's stream instead (AC-7). `tools/list` responses are inspected on the way back, to drop invalid `x-mcp-header` tools (AC-6) and to keep the annotations `Mcp-Param-*` needs (AC-4). A `subscriptions/listen` is an ordinary request with no total timeout. When its stream ends, `httpup` writes a `-32603` error response for the listen ID, which spec 009's router already treats as that server ending its part (AC-12).
+Inside `httpup`, each request line becomes one POST (AC-3–AC-5). Responses are read by a small SSE reader into lines on `stdout` (AC-8–AC-11). Notifications on `stdin` are never POSTed: a `notifications/cancelled` closes the matching request's stream instead (AC-7). `tools/list` responses are inspected on the way back, to drop invalid `x-mcp-header` tools (AC-6) and to keep the annotations `Mcp-Param-*` needs (AC-4). A `subscriptions/listen` is an ordinary request with no idle or total timeout. When its stream ends, `httpup` writes a `-32603` error response for the listen ID. The router marks HTTP upstreams (`Upstream.HTTP`), and when such a part ends after its acknowledgment it ends the whole client listen: it cancels the other parts and sends the client its listen result (AC-12). A stdio part that ends keeps spec 009's per-part rule, since that is the server's own choice, not a lost connection.
 
 ```mermaid
 flowchart LR
@@ -29,7 +29,8 @@ The idle and total timeouts wrap the body reader (AC-11).
 | Option | Why not |
 |---|---|
 | DESIGN.md §5.14's `Upstream` interface (`Send/Recv/Cancel/Close`), with the v0.1 child-process code moved behind it | It touches every line of the tested v0.1 proxy for no behavior change. A stdio-shaped adapter needs one option in `proxy.Run` and keeps `wrap` byte-for-byte as it is. §5.14's Interface row is updated |
-| Reopen a dropped listen stream with backoff (DESIGN.md §5.14) | A reopened stream gets no replay (2026-07-28 has no `Last-Event-ID`), so notifications are lost silently either way. Ending that part tells the client its listen is incomplete, and the router's restart path (spec 009 AC-15f) already reopens parts when a server comes back. §5.14's row is updated |
+| Reopen a dropped listen stream with backoff (DESIGN.md §5.14), with synthetic `list_changed` and `resources/updated` for what the part held | Works, but adds a retry loop, a give-up rule and a synthetic-event path for a stream that, without an idle timeout, drops only when the server or a middlebox closes it. Ending the listen is one rule and the client re-lists anyway when it listens again. §5.14's row is updated |
+| End only the HTTP part (spec 009's per-part rule) | Silent whenever another server has a part, which is the normal `serve` setup: the client keeps a listen that no longer covers that server (found in review) |
 | Support `url:` in `wrap` too | `wrap -- <command>` is the v0.1 interface, and its argument is a command. One gateway shape for HTTP keeps the tests and docs smaller. A single HTTP server runs under `serve` with one entry |
 | Take `Mcp-Param-*` annotations from the listing Bulwark delivered to the client | In `enforce` a changed tool is withheld from the client, so the delivered listing can be older than what the server checks against; the server's own latest listing is the one its header check uses |
 | Use the go-sdk's client transport | It owns the connection, retries and session handling, and none of the limits, the header derivation from the sent body, or the no-proxy rule can be guaranteed through it. The lab uses the go-sdk's **server** handler, so the gateway is tested against an independent implementation |
@@ -42,6 +43,7 @@ The idle and total timeouts wrap the body reader (AC-11).
 | `internal/upstream/httpup/headers.go` | New | Header derivation from the sent body, the Base64 sentinel, `x-mcp-header` validation and paths (AC-3–AC-6) |
 | `internal/upstream/httpup/sse.go` | New | Line-based SSE reader with limits (AC-8, AC-9) |
 | `internal/upstream/httpup/httpup.go` | New | `Run`: one goroutine per POST, cancel by closing the body, status handling, timeouts, listen, token (AC-3, AC-7, AC-10–AC-14). The only gateway file that imports `net` or `net/http` |
+| `internal/aggregate` | Changed | `Upstream.HTTP`; a dropped HTTP part ends the whole client listen (AC-12) |
 | `internal/proxy/proxy.go` | Changed | `Options.Transport`; `url_digest` in the start record (AC-16) |
 | `internal/pipeline/secrets.go`, `internal/redact` | Changed | Extra literal values per server (AC-14) |
 | `cmd/bulwark/serve.go`, `server.go` | Changed | Start `url:` servers, token loading, the `url_digest` identity, the audit and stderr token filter (AC-1, AC-2, AC-14–AC-16) |
@@ -88,7 +90,8 @@ servers:
 | AC-1, AC-2 | unit (config table: schemes, loopback literals, `localhost`, user info, token sources, file modes) | `internal/config`, `cmd/bulwark` |
 | AC-3, AC-4, AC-5 | unit (headers from body; every row of the transport page's table; values from nested paths) and a fuzz target (decode(encode(v)) = v) | `internal/upstream/httpup` |
 | AC-6 | unit (each invalid annotation case) | `internal/upstream/httpup` |
-| AC-7–AC-12 | integration against `httptest` servers: JSON and SSE answers, a stray message, every limit, `gzip`, each status, a redirect, each timeout, a cancel, a closed listen | `internal/upstream/httpup` |
+| AC-7–AC-12 | integration against `httptest` servers: JSON and SSE answers, a stray message, every limit, `gzip`, each status, a redirect, each timeout, a cancel, a closed listen, CRLF and `event:` lines, out-of-range integers | `internal/upstream/httpup` |
+| AC-12 (router) | integration (an HTTP part drops next to a stdio part: the client gets its listen result, the stdio part is cancelled) | `internal/aggregate` |
 | AC-13, AC-14 | integration (redirect to a second origin gets no request and no token; a token echoed in a result, an error and a server stderr line is found nowhere) | `internal/upstream/httpup`, `cmd/bulwark` |
 | AC-15, AC-16 | integration through `serve` (a 2025-11-25-only server is down with `revision`; a URL change is a pin identity change) | `cmd/bulwark` |
 | AC-17, AC-18 | e2e suite cells; lab scan | `lab/suite`, `lab` |
