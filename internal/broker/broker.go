@@ -37,8 +37,9 @@ type Broker struct {
 	ttl time.Duration
 	now func() time.Time
 
-	mu   sync.Mutex
-	used map[string]int64 // nonce -> exp (Unix ms), kept until exp (AC-10)
+	mu     sync.Mutex
+	issued map[string]time.Time // nonce -> deadline, for tokens not yet used
+	used   map[string]time.Time // nonce -> deadline, kept until the deadline (AC-10)
 }
 
 type payload struct { // fields in RFC 8785 order
@@ -53,21 +54,20 @@ type payload struct { // fields in RFC 8785 order
 
 // New makes a Broker with a fresh random key.
 func New(ttl time.Duration, now func() time.Time) *Broker {
-	b := &Broker{ttl: ttl, now: now, used: map[string]int64{}}
+	b := &Broker{ttl: ttl, now: now, issued: map[string]time.Time{}, used: map[string]time.Time{}}
 	rand.Read(b.key[:]) // never fails (crypto/rand, Go 1.24+)
 	return b
 }
 
 // Digest is the args field: sha256 of the RFC 8785 form of the arguments.
-func Digest(args []byte) string {
-	sum := sha256.Sum256(args)
+func Digest(args *jsonrpc.Value) string {
+	sum := sha256.Sum256(canon.Bytes(args))
 	return hex.EncodeToString(sum[:])
 }
 
-// Mint returns a token and its expiry for one prompt. args is the RFC 8785
-// form of the call's arguments.
-func (b *Broker) Mint(server, tool string, args []byte, policies []string) (string, time.Time) {
-	exp := b.now().Add(b.ttl)
+// Mint returns a token and its expiry for one prompt.
+func (b *Broker) Mint(server, tool string, args *jsonrpc.Value, policies []string) (string, time.Time) {
+	exp := b.now().Add(b.ttl) // keeps the monotonic reading: deadlines don't move with the wall clock
 	nonce := make([]byte, 16)
 	rand.Read(nonce)
 	p := payload{Args: Digest(args), Exp: exp.UnixMilli(), Nonce: base64.RawURLEncoding.EncodeToString(nonce),
@@ -78,32 +78,34 @@ func (b *Broker) Mint(server, tool string, args []byte, policies []string) (stri
 	raw, _ := json.Marshal(p)
 	v, _ := jsonrpc.ParseValue(raw, 8)
 	body := canon.Bytes(v)
+	b.mu.Lock()
+	b.prune()
+	b.issued[p.Nonce] = exp
+	b.mu.Unlock()
 	return Prefix + base64.RawURLEncoding.EncodeToString(body) + "." + base64.RawURLEncoding.EncodeToString(b.mac(body)), time.UnixMilli(p.Exp)
 }
 
 // Check returns the signed policies, or the broker:* control of the first
-// failed check, in the order of AC-9.
-func (b *Broker) Check(token, server, tool string, args []byte, a Answer) ([]string, string) {
-	now := b.now().UnixMilli()
-	b.mu.Lock()
-	for n, exp := range b.used { // forget nonces whose token has expired (AC-10)
-		if exp <= now {
-			delete(b.used, n)
-		}
-	}
-	b.mu.Unlock()
+// failed check, in the order of AC-9. Expiry uses the deadline kept since Mint
+// (monotonic), so a wall-clock step can't revive a token; the payload's exp
+// says the same in Unix ms.
+func (b *Broker) Check(token, server, tool string, args *jsonrpc.Value, a Answer) ([]string, string) {
 	p, ok := b.open(token)
 	if !ok || p.Server != server || p.Tool != tool {
 		return nil, "broker:invalid_state"
 	}
-	if p.Exp <= now {
-		return nil, "broker:expired"
-	}
 	b.mu.Lock()
+	b.prune()
+	deadline, fresh := b.issued[p.Nonce]
 	_, replay := b.used[p.Nonce]
-	b.used[p.Nonce] = p.Exp // used from here on, whatever the answer (AC-10)
+	if fresh { // used from here on, whatever the answer (AC-10)
+		delete(b.issued, p.Nonce)
+		b.used[p.Nonce] = deadline
+	}
 	b.mu.Unlock()
 	switch {
+	case !fresh && !replay: // pruned at its deadline
+		return nil, "broker:expired"
 	case replay:
 		return nil, "broker:replay"
 	case p.Args != Digest(args):
@@ -112,6 +114,18 @@ func (b *Broker) Check(token, server, tool string, args []byte, a Answer) ([]str
 		return nil, "broker:declined"
 	}
 	return p.Policies, ""
+}
+
+// prune forgets every nonce whose deadline has passed. The caller holds mu.
+func (b *Broker) prune() {
+	now := b.now()
+	for _, m := range []map[string]time.Time{b.issued, b.used} {
+		for n, d := range m {
+			if !now.Before(d) {
+				delete(m, n)
+			}
+		}
+	}
 }
 
 // open verifies the signature in constant time and parses the payload.
@@ -123,7 +137,8 @@ func (b *Broker) open(token string) (payload, bool) {
 	}
 	body, err1 := base64.RawURLEncoding.DecodeString(body64)
 	mac, err2 := base64.RawURLEncoding.DecodeString(mac64)
-	if err1 != nil || err2 != nil || !hmac.Equal(mac, b.mac(body)) {
+	// The decoder skips \r and \n, so only the canonical encoding is one token.
+	if err1 != nil || err2 != nil || base64.RawURLEncoding.EncodeToString(body) != body64 || base64.RawURLEncoding.EncodeToString(mac) != mac64 || !hmac.Equal(mac, b.mac(body)) {
 		return p, false
 	}
 	d := json.NewDecoder(bytes.NewReader(body))
@@ -140,8 +155,8 @@ func (b *Broker) mac(body []byte) []byte {
 	return h.Sum(nil)
 }
 
-func (b *Broker) usedCount() int {
+func (b *Broker) kept() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return len(b.used)
+	return len(b.issued) + len(b.used)
 }

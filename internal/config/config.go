@@ -61,8 +61,8 @@ type MRTR struct {
 }
 
 type Broker struct {
-	Enabled     *bool    `yaml:"enabled"`      // default true
-	ApprovalTTL Duration `yaml:"approval_ttl"` // 10s..10m, default 120s
+	Enabled     *bool     `yaml:"enabled"`      // default true
+	ApprovalTTL *Duration `yaml:"approval_ttl"` // 10s..10m, default 120s; nil until defaults apply, so an explicit 0s is refused
 }
 
 type Limits struct {
@@ -148,8 +148,8 @@ func (c *Config) applyDefaults() {
 	if c.Broker.Enabled == nil {
 		c.Broker.Enabled = &t
 	}
-	if c.Broker.ApprovalTTL.Duration == 0 {
-		c.Broker.ApprovalTTL.Duration = 120 * time.Second
+	if c.Broker.ApprovalTTL == nil {
+		c.Broker.ApprovalTTL = &Duration{120 * time.Second}
 	}
 	if c.Analyzers.Enabled == nil {
 		all := slices.Clone(AllAnalyzers)

@@ -152,7 +152,7 @@ func TestBroker(t *testing.T) {
 			t.Errorf("%s rejected: %v", ok, err)
 		}
 	}
-	for _, bad := range []string{"broker: {approval_ttl: 9s}", "broker: {approval_ttl: 601s}", "broker: {approval_ttl: -1s}", "broker: {approval_ttl: soon}", "broker: {enabled: maybe}", "broker: {typo: 1}"} {
+	for _, bad := range []string{"broker: {approval_ttl: 9s}", "broker: {approval_ttl: 0s}", "broker: {approval_ttl: 601s}", "broker: {approval_ttl: -1s}", "broker: {approval_ttl: soon}", "broker: {enabled: maybe}", "broker: {typo: 1}"} {
 		if _, err := Parse([]byte("version: 1\n" + bad + "\n")); err == nil {
 			t.Errorf("%s: accepted", bad)
 		}

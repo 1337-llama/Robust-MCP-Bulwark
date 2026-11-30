@@ -3,6 +3,7 @@ package broker
 import (
 	"encoding/base64"
 	"encoding/json"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
 	"strings"
 	"testing"
 	"time"
@@ -17,8 +18,16 @@ func newTest() (*Broker, *clock) {
 	return New(120*time.Second, c.now), c
 }
 
+func val(s string) *jsonrpc.Value {
+	v, err := jsonrpc.ParseValue([]byte(s), 8)
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
 var (
-	args   = []byte(`{"body":"hi","to":"a@example.com"}`)
+	args   = val(`{"to":"a@example.com","body":"hi"}`)
 	accept = Answer{Action: "accept", Approve: true}
 )
 
@@ -44,6 +53,9 @@ func TestMintFormat(t *testing.T) {
 	var p map[string]any
 	json.Unmarshal(body, &p)
 	nonce, _ := base64.RawURLEncoding.DecodeString(p["nonce"].(string))
+	if Digest(args) != Digest(val(`{"body":"hi","to":"a@example.com"}`)) {
+		t.Error("the digest depends on member order: it is not RFC 8785")
+	}
 	want := `{"args":"` + Digest(args) + `","exp":1800000120000,"nonce":"` + p["nonce"].(string) + `","policies":["a-ask","z-ask"],"server":"mail","tool":"send","v":1}`
 	if string(body) != want || len(nonce) != 16 {
 		t.Errorf("payload\n%s\nwant\n%s", body, want)
@@ -67,17 +79,18 @@ func TestCheck(t *testing.T) {
 	other, _ := New(120*time.Second, c.now).Mint("mail", "send", args, []string{"ask-send"})
 	for name, tc := range map[string]struct {
 		tok, server, tool string
-		args              []byte
+		args              *jsonrpc.Value
 		a                 Answer
 		want              string
 	}{
 		"made up":        {"bwk1.e30.AAAA", "mail", "send", args, accept, "broker:invalid_state"},
+		"newline in it":  {tok[:10] + "\n" + tok[10:], "mail", "send", args, accept, "broker:invalid_state"},
 		"not a token":    {"hello", "mail", "send", args, accept, "broker:invalid_state"},
 		"edited payload": {forged, "mail", "sned", args, accept, "broker:invalid_state"},
 		"other key":      {other, "mail", "send", args, accept, "broker:invalid_state"},
 		"other server":   {mint(), "notes", "send", args, accept, "broker:invalid_state"},
 		"other tool":     {mint(), "mail", "delete", args, accept, "broker:invalid_state"},
-		"args changed":   {mint(), "mail", "send", []byte(`{"body":"hi","to":"x@attacker.example"}`), accept, "broker:args_changed"},
+		"args changed":   {mint(), "mail", "send", val(`{"body":"hi","to":"x@attacker.example"}`), accept, "broker:args_changed"},
 		"declined":       {mint(), "mail", "send", args, Answer{Action: "decline"}, "broker:declined"},
 		"accept, false":  {mint(), "mail", "send", args, Answer{Action: "accept"}, "broker:declined"},
 		"cancelled":      {mint(), "mail", "send", args, Answer{Action: "cancel", Approve: true}, "broker:declined"},
@@ -99,15 +112,32 @@ func TestCheck(t *testing.T) {
 	if _, ctl := b.Check(late, "mail", "send", args, accept); ctl != "broker:expired" {
 		t.Errorf("expired: %q", ctl)
 	}
+	if p, ctl := b.Check(tok, "mail", "send", args, accept); ctl != "broker:expired" || p != nil { // tok was never used: the newline copy was refused
+		t.Errorf("unused, expired: %v %q", p, ctl)
+	}
+}
+
+// Verifies: FR-043 (spec 011 AC-10: a used token stays used when the wall clock steps back after its deadline)
+func TestClockStepBack(t *testing.T) {
+	b, c := newTest()
+	tok, _ := b.Mint("mail", "send", args, []string{"ask-send"})
+	start := c.t
+	b.Check(tok, "mail", "send", args, accept)
+	c.t = start.Add(200 * time.Second) // past the deadline: pruned
+	b.Check("bwk1.x.y", "mail", "send", args, accept)
+	c.t = start.Add(time.Second) // the clock steps back
+	if p, ctl := b.Check(tok, "mail", "send", args, accept); ctl == "" || p != nil {
+		t.Errorf("a used token came back: %v %q", p, ctl)
+	}
 }
 
 // Verifies: FR-043 (spec 011 AC-10: a nonce is used once its signature and expiry pass, whatever the answer; the set forgets it after exp)
 func TestNonceUse(t *testing.T) {
 	b, c := newTest()
 	for name, first := range map[string]struct {
-		args []byte
+		args *jsonrpc.Value
 		a    Answer
-	}{"declined": {args, Answer{Action: "decline"}}, "args changed": {[]byte(`{}`), accept}} {
+	}{"declined": {args, Answer{Action: "decline"}}, "args changed": {val(`{}`), accept}} {
 		tok, _ := b.Mint("mail", "send", args, []string{"ask-send"})
 		b.Check(tok, "mail", "send", first.args, first.a)
 		if _, ctl := b.Check(tok, "mail", "send", args, accept); ctl != "broker:replay" {
@@ -116,8 +146,9 @@ func TestNonceUse(t *testing.T) {
 	}
 	expired, _ := b.Mint("mail", "send", args, nil)
 	c.t = c.t.Add(time.Hour)
-	b.Check(expired, "mail", "send", args, accept) // expired: never marked used
-	if n := b.usedCount(); n != 0 {
+	b.Check(expired, "mail", "send", args, accept)    // expired: never marked used
+	b.Check("bwk1.x.y", "mail", "send", args, accept) // any check prunes
+	if n := b.kept(); n != 0 {
 		t.Errorf("%d nonces kept after their expiry", n)
 	}
 }
