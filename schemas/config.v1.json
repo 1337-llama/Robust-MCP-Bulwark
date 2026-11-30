@@ -32,6 +32,7 @@
     "secrets": {"type": "object", "additionalProperties": false, "properties": {
       "requests": {"enum": ["deny", "redact", "audit"]}, "results": {"enum": ["redact", "audit"]}}},
     "mrtr": {"type": "object", "additionalProperties": false, "properties": {"mode": {"enum": ["enforce", "audit"]}}},
+    "broker": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}, "approval_ttl": {"type": "string"}}},
     "limits": {"type": "object", "additionalProperties": false, "properties": {
       "max_message_bytes": {"type": "integer", "minimum": 0}, "max_depth": {"type": "integer", "minimum": 0},
       "max_outstanding_requests": {"type": "integer", "minimum": 0}, "notifications_per_second": {"type": "integer", "minimum": 0},
