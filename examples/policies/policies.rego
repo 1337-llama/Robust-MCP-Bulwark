@@ -31,3 +31,12 @@ deny contains "roles-reviewed" if {
 	count(input.tool.arg_roles) == 0
 	not input.tool.name in {"list_allowed_directories", "fetch_note"}
 }
+
+# Stricter than the taint check (spec 010 AC-9): once the session has read
+# anything untrusted, no egress sink on the "mail" server runs, even before
+# anything private was read. Unlabeled tools count as sinks.
+deny contains "no-sink-after-untrusted" if {
+	input.server.id == "mail"
+	"untrusted" in input.session.taint
+	"egress_sink" in input.tool.labels
+}

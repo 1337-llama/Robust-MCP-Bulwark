@@ -56,3 +56,21 @@ test_roles_reviewed_allows_listed_tool if {
 	inp := object.union(object.remove(base, ["tool"]), {"tool": {"name": "list_allowed_directories", "pin_status": "approved", "arg_roles": {}, "annotations": {}}})
 	count(authz.deny) == 0 with input as inp
 }
+
+mail(taint, labels) := object.union(object.remove(base, ["server", "tool"]), {
+	"server": {"id": "mail", "command_digest": "sha256:example"},
+	"tool": {"name": "send", "pin_status": "approved", "arg_roles": {}, "annotations": {}, "labels": labels},
+	"session": {"taint": taint},
+})
+
+test_sink_denied_after_untrusted if {
+	authz.deny == {"no-sink-after-untrusted"} with input as mail(["untrusted"], ["egress_sink"])
+}
+
+test_sink_allowed_before_untrusted if {
+	count(authz.deny) == 0 with input as mail(["private"], ["egress_sink"])
+}
+
+test_non_sink_allowed_after_untrusted if {
+	count(authz.deny) == 0 with input as mail(["private", "untrusted"], ["private_source"])
+}
