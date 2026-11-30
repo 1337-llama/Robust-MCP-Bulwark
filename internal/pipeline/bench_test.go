@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/1337-llama/robust-mcp-bulwark/internal/mrtr"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/policy"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/registry"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/taint"
 )
 
 // corpus reads testdata/transcript.jsonl: a generated, representative message
@@ -38,17 +40,17 @@ func corpus(t testing.TB) [][]byte {
 		lines = append(lines, append([]byte(nil), sc.Bytes()...))
 	}
 	// spec 007 AC-11: a tool call and a 64 KiB result, both scanned for secrets.
-	lines = append(lines, []byte(`{"jsonrpc":"2.0","id":"big","method":"tools/call","params":{"name":"read_file","arguments":{"path":"/workspace/a","note":"`+strings.Repeat("plain words ", 40)+`"}}}`),
+	lines = append(lines, []byte(`{"jsonrpc":"2.0","id":"big","method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":"read_file","arguments":{"path":"/workspace/a","note":"`+strings.Repeat("plain words ", 40)+`"}}}`),
 		[]byte(`{"jsonrpc":"2.0","id":"big","result":{"content":[{"type":"text","text":"`+strings.Repeat("Lorem ipsum dolor sit amet, consectetur. ", 1600)+`"}]}}`))
 	return lines
 }
 
 // process is the per-message gateway work (AC-31): strict parse, the chain,
 // re-serialize, and one audit record written to a temporary file.
-func process(chain Chain, w *audit.Writer, line []byte, s *Session) {
+func process(chain Chain, w *audit.Writer, line []byte, s *Session) []string {
 	m, err := jsonrpc.Parse(line, 64)
 	if err != nil {
-		return
+		return nil
 	}
 	d := ClientToServer
 	if m.Kind == jsonrpc.Response || (m.Kind == jsonrpc.Notification && m.Method != "notifications/initialized") {
@@ -66,6 +68,7 @@ func process(chain Chain, w *audit.Writer, line []byte, s *Session) {
 		jsonrpc.Serialize(res.Msg.Root)
 	}
 	w.Write(audit.Record{Event: "call_decision", Method: m.Method, Controls: res.Controls})
+	return res.Controls
 }
 
 func writer(t testing.TB) *audit.Writer {
@@ -81,7 +84,7 @@ func writer(t testing.TB) *audit.Writer {
 // methods maps request ids to methods, as the proxy does (single goroutine here).
 var methods = map[string]string{}
 
-// newChain is the gateway chain with pinning (spec 003 AC-21) and analyzers (spec 004 AC-22), its store
+// newChain is the gateway chain with pinning (spec 003 AC-21), analyzers (spec 004 AC-22) and taint (spec 010 AC-14), its store
 // seeded by a learn pass over the corpus so enforce decides approved items.
 func newChain(t testing.TB) Chain {
 	set, _ := analyzers.New(nil) // all four, cached (spec 004 AC-22)
@@ -90,8 +93,12 @@ func newChain(t testing.TB) Chain {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tset := &taint.Set{} // both labels set, so every forwarded call takes the full check and is blocked (spec 010 AC-14)
+	tset.Add(taint.Private)
+	tset.Add(taint.Untrusted)
 	c := Chain{Revision{Conn: &mcprev.Conn{}}, &RateLimit{PerSecond: 1 << 30, Now: time.Now}, &MRTR{Table: &mrtr.Table{Now: time.Now}, Enforce: true},
-		pins, &Secrets{Requests: "deny", Results: "redact"}, Inspect{Analyzers: set}, &Policy{Engine: engine, Store: pins.Store, ServerID: "fs", Roles: map[string]map[string]string{"read_file": {"path": "fs_path"}}}}
+		pins, &Secrets{Requests: "deny", Results: "redact"}, Inspect{Analyzers: set}, &Policy{Engine: engine, Store: pins.Store, ServerID: "fs", Roles: map[string]map[string]string{"read_file": {"path": "fs_path"}}},
+		&Taint{Set: tset, Labels: taint.Labels{Tools: map[string][]string{"read_file": {taint.PrivateSource, taint.EgressSink}}}, Max: 1024, Event: func(string, *jsonrpc.Value, map[string]any) {}, Warn: func(string) {}}} // spec 010 AC-14: last, as in newServer
 	learn, w := &Session{Mode: "learn"}, writer(t)
 	for _, l := range corpus(t) {
 		process(c, w, l, learn)
@@ -162,19 +169,26 @@ func quantile(samples []time.Duration, q int) time.Duration {
 	return samples[len(samples)*q/1000]
 }
 
-// Verifies: NFR-004 (spec 002 AC-31, spec 003 AC-21 with pinning, spec 004 AC-22 with analyzers, spec 006 AC-21 with policy, spec 007 AC-11 with secret scanning, spec 009 AC-19 with the router hop: p95 per message < 5 ms, in process, upstream excluded)
+// Verifies: NFR-004 (spec 002 AC-31, spec 003 AC-21 with pinning, spec 004 AC-22 with analyzers, spec 006 AC-21 with policy, spec 007 AC-11 with secret scanning, spec 009 AC-19 with the router hop, spec 010 AC-14 with the taint check: p95 per message < 5 ms, in process, upstream excluded)
 func TestLatencyGate(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the NFR-004 gate measures production builds; CI runs it without -race")
 	}
 	lines, chain, s, w := corpus(t), newChain(t), &Session{Mode: "enforce"}, writer(t)
 	var samples []time.Duration
+	reached := 0 // calls that passed every other interceptor (the corpus must exercise the whole chain)
 	for round := 0; round < 50; round++ {
 		for _, l := range lines {
 			t0 := time.Now()
-			process(chain, w, l, s)
+			controls := process(chain, w, l, s)
 			samples = append(samples, time.Since(t0))
+			if slices.Contains(controls, "taint:trifecta") {
+				reached++
+			}
 		}
+	}
+	if reached == 0 {
+		t.Fatal("no tools/call reached the taint check: the gate would not measure the whole chain")
 	}
 	// Under serve a message also crosses the router. Percentiles don't add, but
 	// by the union bound P(X+Y > a+b) <= P(X > a) + P(Y > b), so the sum of the
