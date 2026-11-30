@@ -101,7 +101,9 @@ func TestSchemaMatchesLoader(t *testing.T) {
 	check("top level", reflect.TypeOf(Config{}), top)
 	var srv struct {
 		Properties struct {
-			Servers struct{ AdditionalProperties struct{ Properties map[string]any } }
+			Servers struct {
+				AdditionalProperties struct{ Properties map[string]any }
+			}
 		}
 	}
 	json.Unmarshal(b, &srv)
