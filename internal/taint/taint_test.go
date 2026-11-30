@@ -46,29 +46,30 @@ func TestLabelsFor(t *testing.T) {
 		Resources: map[string][]string{"notes://private/**": {PrivateSource}, "notes://*/shared.md": {UntrustedSource}},
 	}
 	unlabeled := []string{EgressSink, UntrustedSource}
+	all := []string{EgressSink, PrivateSource, UntrustedSource}
 	for _, c := range []struct {
 		method, item string
 		want         []string
-		unmatched    bool
+		note         string
 	}{
-		{"tools/call", "read_note", []string{PrivateSource}, false},
-		{"tools/call", "send", unlabeled, false},
-		{"prompts/get", "brief", []string{UntrustedSource}, false},
-		{"prompts/get", "other", unlabeled, false},
-		{"resources/read", "notes://private/2026/q3.md", []string{PrivateSource}, false},
-		{"resources/read", "notes://private/shared.md", []string{PrivateSource, UntrustedSource}, false},   // the union
-		{"resources/read", "notes://public/2026/x.md", unlabeled, true},                                    // patterns exist, none match
-		{"resources/read", "notes://public/../private/x", []string{PrivateSource, UntrustedSource}, false}, // dot segments: every pattern's labels
-		{"resources/read", "notes://public/a%2F..%2Fprivate", []string{PrivateSource, UntrustedSource}, false},
-		{"resources/read", "notes://x/./shared.md", []string{PrivateSource, UntrustedSource}, false},
+		{"tools/call", "read_note", []string{PrivateSource}, ""},
+		{"tools/call", "send", unlabeled, ""},
+		{"prompts/get", "brief", []string{UntrustedSource}, ""},
+		{"prompts/get", "other", unlabeled, ""},
+		{"resources/read", "notes://private/2026/q3.md", []string{PrivateSource}, ""},
+		{"resources/read", "notes://private/shared.md", []string{PrivateSource, UntrustedSource}, ""}, // the union
+		{"resources/read", "notes://public/2026/x.md", unlabeled, Unmatched},                          // patterns exist, none match
+		{"resources/read", "notes://public/../private/x", all, Ambiguous},                             // dot segments: every pattern's labels
+		{"resources/read", "notes://public/a%2F..%2Fprivate", all, Ambiguous},
+		{"resources/read", "notes://x/./shared.md", all, Ambiguous},
 	} {
-		got, unmatched := l.For(c.method, c.item)
-		if !reflect.DeepEqual(got, c.want) || unmatched != c.unmatched {
-			t.Errorf("For(%s, %s) = %v, %v; want %v, %v", c.method, c.item, got, unmatched, c.want, c.unmatched)
+		got, note := l.For(c.method, c.item)
+		if !reflect.DeepEqual(got, c.want) || note != c.note {
+			t.Errorf("For(%s, %s) = %v, %q; want %v, %q", c.method, c.item, got, note, c.want, c.note)
 		}
 	}
-	if _, unmatched := (Labels{}).For("resources/read", "notes://x"); unmatched {
-		t.Error("a server with no patterns must not warn about unmatched URIs")
+	if _, note := (Labels{}).For("resources/read", "notes://x/../y"); note != "" {
+		t.Error("a server with no patterns has nothing to note")
 	}
 }
 

@@ -37,20 +37,27 @@ type Labels struct {
 // neither the injection path nor the way out without the check seeing it.
 var unlabeled = []string{EgressSink, UntrustedSource}
 
-// For returns the effective labels of the item a request names, sorted.
-// unmatched is true for a resource URI that none of the server's patterns
-// match when it has some: the one case where a missed label fails open (AC-2).
-func (l Labels) For(method, item string) (labels []string, unmatched bool) {
+// Notes For returns about a resource URI, for the audit record.
+const (
+	Unmatched = "unmatched" // none of the server's patterns match: a missed label fails open (AC-2)
+	Ambiguous = "ambiguous" // dot segments or encoded separators: every label applies
+)
+
+// For returns the effective labels of the item a request names, sorted, and
+// a note (Unmatched, Ambiguous or "") for a resource URI.
+func (l Labels) For(method, item string) (labels []string, note string) {
 	switch method {
 	case "tools/call":
 		labels = l.Tools[item]
 	case "prompts/get":
 		labels = l.Prompts[item]
 	case "resources/read":
-		if len(l.Resources) > 0 && ambiguous(item) { // the server may resolve it to any of its patterns
+		if len(l.Resources) > 0 && ambiguous(item) { // the server may resolve it to any pattern, or to none
+			labels = slices.Clone(unlabeled)
 			for _, ls := range l.Resources {
 				labels = append(labels, ls...)
 			}
+			note = Ambiguous
 			break
 		}
 		for p, ls := range l.Resources {
@@ -58,14 +65,16 @@ func (l Labels) For(method, item string) (labels []string, unmatched bool) {
 				labels = append(labels, ls...)
 			}
 		}
-		unmatched = len(labels) == 0 && len(l.Resources) > 0
+		if len(labels) == 0 && len(l.Resources) > 0 {
+			note = Unmatched
+		}
 	}
 	if len(labels) == 0 {
-		return slices.Clone(unlabeled), unmatched
+		return slices.Clone(unlabeled), note
 	}
 	labels = slices.Clone(labels)
 	slices.Sort(labels)
-	return slices.Compact(labels), unmatched
+	return slices.Compact(labels), note
 }
 
 // ambiguous reports a URI whose segments a server may resolve differently

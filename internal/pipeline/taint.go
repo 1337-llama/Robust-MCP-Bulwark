@@ -55,9 +55,14 @@ func (x *Taint) Handle(_ context.Context, m *jsonrpc.Message, d Direction, s *Se
 	if v := m.Root.Get("params").Get(tainted[m.Method]); v != nil && v.Kind == jsonrpc.String {
 		item = v.Str
 	}
-	labels, unmatched := x.Labels.For(m.Method, item)
-	if unmatched {
+	labels, note := x.Labels.For(m.Method, item)
+	switch note {
+	case taint.Unmatched:
 		x.unmatched(m, item)
+	case taint.Ambiguous:
+		if x.Event != nil {
+			x.Event("taint.ambiguous_uri", m.ID, map[string]any{"uri": item, "labels": labels})
+		}
 	}
 	if slices.Contains(labels, taint.EgressSink) && x.Set.Has(taint.Private) && x.Set.Has(taint.Untrusted) {
 		f := []Finding{{Analyzer: "taint", Rule: "taint.trifecta", Severity: "high", Location: item}}

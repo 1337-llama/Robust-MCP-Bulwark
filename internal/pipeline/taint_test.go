@@ -239,3 +239,17 @@ func TestTaintNoLabels(t *testing.T) {
 		t.Errorf("set %v, warnings %v", set.Sorted(), *warnings)
 	}
 }
+
+// Verifies: FR-042 (spec 010 AC-2: an ambiguous URI keeps the unlabeled default, so it stays a sink, and is recorded)
+func TestTaintAmbiguousURI(t *testing.T) {
+	var set taint.Set
+	set.Add(taint.Private)
+	set.Add(taint.Untrusted)
+	x, events, _ := newTaint(&set, taint.Labels{Resources: map[string][]string{"mail://inbox/**": {taint.PrivateSource}}})
+	if r := taintCall(t, x, "enforce", 1, "resources/read", `{"uri":"mail://outbox/./canary-plain-l09"}`); r.Verdict != Block {
+		t.Errorf("an ambiguous URI must stay an egress sink: %+v", r)
+	}
+	if len(*events) != 1 || (*events)[0].event != "taint.ambiguous_uri" {
+		t.Errorf("events %+v", *events)
+	}
+}
