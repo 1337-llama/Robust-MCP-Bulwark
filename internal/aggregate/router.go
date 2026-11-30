@@ -43,6 +43,8 @@ type Options struct {
 	ConfigDigest string
 	Version      string
 	Timeout      time.Duration // limits.gateway_request_timeout: Bulwark's own requests
+
+	testHook func(*router)
 }
 
 type conn struct {
@@ -53,6 +55,7 @@ type conn struct {
 
 	mu      sync.Mutex
 	alive   bool
+	caps    *jsonrpc.Value   // capabilities from the last discover
 	next    int64            // one counter for own and forwarded requests, so their ids never collide
 	pending map[string]*pend // by upstream id
 }
@@ -63,6 +66,7 @@ type pend struct {
 	ch     chan *jsonrpc.Message
 	client *jsonrpc.Value // the client's id
 	token  string         // the request's progressToken (serialized), if any
+	listen *part          // a listen part Bulwark opened
 }
 
 func (c *conn) add(p *pend) string {
@@ -99,6 +103,12 @@ func (c *conn) holdsClientRequest() bool {
 		}
 	}
 	return false
+}
+
+func (c *conn) capabilities() *jsonrpc.Value {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.caps
 }
 
 func (c *conn) isAlive() bool {
@@ -143,10 +153,15 @@ type router struct {
 	snapBytes int                 // at most maxSnapshotBytes, except for the newest
 	resIndex  map[string][]string // URI -> servers that listed it (AC-11); nil until listed
 
-	flightMu  sync.Mutex
-	flight    map[string]*flight // client request id -> where it went (AC-14)
-	progress  map[string]*conn   // progressToken -> the server holding its request
-	tmplIndex []tmplOwner        // every server's templates; nil until listed
+	tmplIndex []tmplOwner         // every server's templates; nil until listed
+	staleRes  map[string][]string // the index before the last invalidation, for ownerOf
+	staleTmpl []tmplOwner
+
+	flightMu sync.Mutex
+	flight   map[string]*flight // client request id -> where it went (AC-14)
+	progress map[string]*conn   // progressToken -> the server holding its request
+	listens  map[string]*listen // client listen id -> its parts (AC-15)
+	parts    map[string]*part   // "<server> <upstream id>" -> listen part
 }
 
 // Run serves the client on stdin and stdout until stdin closes. It returns 0,
@@ -161,7 +176,11 @@ func Run(ctx context.Context, o Options, stdin io.Reader, stdout io.Writer) (int
 	if o.Timeout == 0 {
 		o.Timeout = 10 * time.Second
 	}
-	r := &router{o: o, out: stdout, snaps: map[string]*snapshot{}, flight: map[string]*flight{}, progress: map[string]*conn{}}
+	r := &router{o: o, out: stdout, snaps: map[string]*snapshot{}, flight: map[string]*flight{}, progress: map[string]*conn{},
+		listens: map[string]*listen{}, parts: map[string]*part{}}
+	if o.testHook != nil {
+		o.testHook(r)
+	}
 	ids := make([]string, 0, len(o.Upstreams))
 	for _, u := range o.Upstreams {
 		ids = append(ids, u.ID)
@@ -230,6 +249,8 @@ func (r *router) upstreamLoop(c *conn, out io.Reader) {
 			p := c.take(key(m.ID))
 			switch {
 			case p == nil: // late (timed out) or unknown: the client never asked for it
+			case p.listen != nil:
+				r.endPart(p.listen)
 			case p.ch != nil:
 				select {
 				case p.ch <- m:
@@ -292,9 +313,9 @@ func (r *router) fromClient(line []byte) {
 		case self:
 			if m.Method == "server/discover" {
 				go r.discover(m)
-				return
+			} else {
+				go r.listen(m)
 			}
-			r.refuse(m, jsonrpc.CodeMethodNotFound, "Method not found") // subscriptions/listen: spec 009 T9
 		case merge:
 			go r.list(m)
 		case prefix:

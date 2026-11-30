@@ -95,6 +95,9 @@ func (r *router) reserve(m *jsonrpc.Message) bool {
 	ck := key(m.ID)
 	r.flightMu.Lock()
 	_, dup := r.flight[ck]
+	if _, l := r.listens[ck]; l {
+		dup = true
+	}
 	if !dup {
 		r.flight[ck] = &flight{}
 	}
@@ -194,10 +197,15 @@ func (r *router) cancel(m *jsonrpc.Message) {
 	rid := params.Get("requestId")
 	r.flightMu.Lock()
 	var f *flight
+	var l *listen
 	if rid != nil {
-		f = r.flight[key(rid)]
+		f, l = r.flight[key(rid)], r.listens[key(rid)]
 	}
 	r.flightMu.Unlock()
+	if l != nil {
+		r.cancelListen(m, l)
+		return
+	}
 	if f == nil {
 		r.audit(audit.Record{Event: "route_refused", Direction: "c2s", Method: m.Method, Reason: "no such request"})
 		return
@@ -225,7 +233,19 @@ func (r *router) fromServer(c *conn, m *jsonrpc.Message) {
 	drop := func(reason string) {
 		r.audit(audit.Record{Event: "route_refused", Direction: "s2c", Method: m.Method, Reason: reason, Detail: map[string]any{"server_id": c.id}})
 	}
+	params := m.Root.Get("params")
+	if p := r.partOf(c, params.Get("_meta").Get(subID)); p != nil {
+		r.listenNotify(c, m, p)
+		return
+	}
 	switch m.Method {
+	case "notifications/cancelled": // on stdio, only to end a listen the server holds
+		if p := r.partOf(c, params.Get("requestId")); p != nil {
+			c.take(p.up)
+			r.endPart(p)
+			return
+		}
+		drop("no such listen")
 	case "notifications/progress":
 		t := m.Root.Get("params").Get("progressToken")
 		r.flightMu.Lock()
