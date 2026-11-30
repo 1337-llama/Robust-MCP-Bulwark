@@ -99,6 +99,9 @@ func (c Chain) Run(ctx context.Context, m *jsonrpc.Message, d Direction, s *Sess
 			return res
 		}
 	}
+	if d == ClientToServer && s.Ask != nil { // an ask nobody answered must never reach the server (spec 011): fail closed
+		res.Verdict, res.Msg, res.Err = Block, nil, fmt.Errorf("broker: the ask of %v was not answered", s.Ask)
+	}
 	return res
 }
 

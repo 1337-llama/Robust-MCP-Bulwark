@@ -42,7 +42,7 @@ func TestBrokerEligible(t *testing.T) {
 	}
 }
 
-// Verifies: FR-043 (spec 011 AC-2: an eligible ask is left to the broker; any other ask stays v0.1's deny, and warn forwards)
+// Verifies: FR-043 (spec 011 AC-2: an eligible ask is left to the broker, and blocked if nothing answers it; any other ask stays v0.1's deny, and warn forwards)
 func TestPolicyAsk(t *testing.T) {
 	d := t.TempDir()
 	os.WriteFile(filepath.Join(d, "p.rego"), []byte("package bulwark.authz\nask contains \"mail-approval\" if input.tool.name == \"send\"\nask contains \"a-second\" if input.tool.name == \"send\"\n"), 0o600)
@@ -60,9 +60,10 @@ func TestPolicyAsk(t *testing.T) {
 		s := &Session{Mode: mode, Revision: "2026-07-28"}
 		return Chain{p}.Run(context.Background(), msg(t, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"send","arguments":{},`+capsMeta(caps)+`}}`), ClientToServer, s), s
 	}
+	// Policy leaves the ask to BrokerPrompt. Without it in the chain, the chain fails closed.
 	r, s := call(&Policy{Engine: e, Store: store, ServerID: "mail", Broker: b}, "enforce", `{"elicitation":{}}`)
-	if r.Verdict != Forward || len(r.Controls) != 0 || strings.Join(s.Ask, ",") != "a-second,mail-approval" || s.Detail["policy_decision"] != "approval_required" {
-		t.Errorf("eligible: %+v ask %v", r, s.Ask)
+	if r.Verdict != Block || r.Err == nil || len(r.Controls) != 0 || strings.Join(s.Ask, ",") != "a-second,mail-approval" || s.Detail["policy_decision"] != "approval_required" {
+		t.Errorf("eligible, no prompt in the chain: %+v ask %v", r, s.Ask)
 	}
 	for name, p := range map[string]*Policy{"broker off": {Engine: e, Store: store, ServerID: "mail"}, "no form": {Engine: e, Store: store, ServerID: "mail", Broker: b}} {
 		caps := `{"elicitation":{}}`
