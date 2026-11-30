@@ -99,6 +99,15 @@ func TestSchemaMatchesLoader(t *testing.T) {
 		top[k] = nil
 	}
 	check("top level", reflect.TypeOf(Config{}), top)
+	var srv struct {
+		Properties struct {
+			Servers struct {
+				AdditionalProperties struct{ Properties map[string]any }
+			}
+		}
+	}
+	json.Unmarshal(b, &srv)
+	check("servers", reflect.TypeOf(Server{}), srv.Properties.Servers.AdditionalProperties.Properties)
 	for key, typ := range map[string]reflect.Type{"policy": reflect.TypeOf(Policy{}), "analyzers": reflect.TypeOf(Analyzers{}), "secrets": reflect.TypeOf(Secrets{}), "mrtr": reflect.TypeOf(MRTR{}), "limits": reflect.TypeOf(Limits{}), "broker": reflect.TypeOf(Broker{})} {
 		check(key, typ, s.Properties[key].Properties)
 	}
@@ -155,6 +164,56 @@ func TestBroker(t *testing.T) {
 	for _, bad := range []string{"broker: {approval_ttl: 9s}", "broker: {approval_ttl: 0s}", "broker: {approval_ttl: 601s}", "broker: {approval_ttl: -1s}", "broker: {approval_ttl: soon}", "broker: {enabled: maybe}", "broker: {typo: 1}"} {
 		if _, err := Parse([]byte("version: 1\n" + bad + "\n")); err == nil {
 			t.Errorf("%s: accepted", bad)
+		}
+	}
+}
+
+// Verifies: FR-040 (spec 012 AC-1: url rules, token options only with url, the http_* timeouts and their defaults)
+func TestHTTPServer(t *testing.T) {
+	c, err := Parse([]byte(`version: 1
+servers:
+  docs: {url: "https://mcp.example.com/mcp?x=1", token_env: DOCS_MCP_TOKEN, http_request_timeout: 5m}
+  lab: {url: "http://127.0.0.1:8080/mcp", token_file: /run/lab.token}
+  six: {url: "http://[::1]:9/mcp", http_idle_timeout: 1s}
+  low: {url: "http://127.5.6.7/mcp"}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := c.Servers["docs"]
+	if d.TokenEnv != "DOCS_MCP_TOKEN" || d.HTTPConnectTimeout.Duration != 10*time.Second || d.HTTPResponseHeaderTimeout.Duration != 30*time.Second ||
+		d.HTTPIdleTimeout.Duration != 60*time.Second || d.HTTPRequestTimeout.Duration != 5*time.Minute {
+		t.Errorf("docs: %+v", d)
+	}
+	if s := c.Servers["six"]; s.HTTPIdleTimeout.Duration != time.Second || c.Servers["lab"].TokenFile != "/run/lab.token" {
+		t.Errorf("six, lab: %+v %+v", s, c.Servers["lab"])
+	}
+	for name, url := range map[string]string{
+		"localhost":          "http://localhost:8080/mcp",
+		"public http":        "http://192.0.2.1/mcp",
+		"mapped loopback":    "http://[::ffff:127.0.0.1]/mcp",
+		"zone":               "http://[::1%25lo]/mcp",
+		"other scheme":       "ftp://mcp.example.com/mcp",
+		"user info":          "https://user:pw@mcp.example.com/mcp",
+		"fragment":           "https://mcp.example.com/mcp#top",
+		"no host":            "https:///mcp",
+		"opaque":             "https:mcp.example.com",
+		"relative":           "mcp.example.com/mcp",
+		"public, upper case": "HTTP://192.0.2.1/mcp",
+	} {
+		if _, err := Parse([]byte("version: 1\nservers: {s: {url: \"" + url + "\"}}\n")); err == nil {
+			t.Errorf("%s (%s): accepted", name, url)
+		}
+	}
+	for name, bad := range map[string]string{
+		"both tokens":       "version: 1\nservers: {s: {url: \"https://mcp.example.com/mcp\", token_env: A, token_file: /b}}\n",
+		"token_env, no url": "version: 1\nservers: {s: {command: [x], token_env: A}}\n",
+		"token_file alone":  "version: 1\nservers: {s: {token_file: /b}}\n",
+		"timeout, no url":   "version: 1\nservers: {s: {command: [x], http_idle_timeout: 5s}}\n",
+		"negative timeout":  "version: 1\nservers: {s: {url: \"https://mcp.example.com/mcp\", http_connect_timeout: -1s}}\n",
+	} {
+		if _, err := Parse([]byte(bad)); err == nil {
+			t.Errorf("%s: accepted", name)
 		}
 	}
 }
