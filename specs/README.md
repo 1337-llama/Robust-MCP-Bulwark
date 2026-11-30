@@ -18,3 +18,4 @@ Each spec is one vertical slice of v0.1 or v0.2, traced to requirements in [DESI
 | [010](010-taint/spec.md) | Session taint tracking | M4 | Ready |
 | [011](011-broker/spec.md) | Approval broker | M4 | Ready |
 | [012](012-http/spec.md) | Streamable HTTP upstreams | M4 | Ready |
+| [013](013-anchors/spec.md) | Audit anchors | M4 | Ready |
