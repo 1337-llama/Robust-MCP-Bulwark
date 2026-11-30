@@ -318,6 +318,7 @@ func (r *router) fromClient(line []byte) {
 }
 
 func (r *router) refuse(m *jsonrpc.Message, code int, msg string) {
+	r.unreserve(m.ID)
 	r.audit(audit.Record{Event: "route_refused", Direction: "c2s", Method: m.Method, JSONRPCID: jsonrpc.Serialize(m.ID), Reason: msg})
 	r.toClient(jsonrpc.ErrorResponse(m.ID, code, msg, nil))
 }

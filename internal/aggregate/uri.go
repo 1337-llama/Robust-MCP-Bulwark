@@ -128,6 +128,7 @@ func (r *router) routeTo(m *jsonrpc.Message, uri string, templateString bool, pa
 }
 
 func (r *router) refuseURI(m *jsonrpc.Message, uri, why string) {
+	r.unreserve(m.ID)
 	r.audit(audit.Record{Event: "route_refused", Direction: "c2s", Method: m.Method, JSONRPCID: jsonrpc.Serialize(m.ID), Reason: why, Detail: map[string]any{"uri": uri}})
 	r.toClient(jsonrpc.ErrorResponse(m.ID, codeInvalidParams, "Resource not routable: "+why, nil))
 }

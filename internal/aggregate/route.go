@@ -91,38 +91,36 @@ type flight struct {
 // reserve registers a client request before it is routed, so that a cancel
 // that arrives while it is being routed isn't lost, and refuses an id that is
 // already in use (AC-14).
-func (r *router) reserve(m *jsonrpc.Message) *flight {
+func (r *router) reserve(m *jsonrpc.Message) bool {
 	ck := key(m.ID)
-	f := &flight{}
 	r.flightMu.Lock()
 	_, dup := r.flight[ck]
 	if !dup {
-		r.flight[ck] = f
+		r.flight[ck] = &flight{}
 	}
 	r.flightMu.Unlock()
 	if dup {
 		r.audit(audit.Record{Event: "route_refused", Direction: "c2s", Method: m.Method, JSONRPCID: jsonrpc.Serialize(m.ID), Reason: "Request id already in use"})
 		r.toClient(jsonrpc.ErrorResponse(m.ID, jsonrpc.CodeInvalid, "Request id already in use", nil))
-		return nil
 	}
-	return f
+	return !dup
 }
 
-// routed runs route for a reserved request, then forgets the reservation if
-// route refused it rather than forwarding it.
+// routed reserves a request, then routes it off the reader goroutine.
 func (r *router) routed(m *jsonrpc.Message, route func(*jsonrpc.Message)) {
-	f := r.reserve(m)
-	if f == nil {
-		return
+	if r.reserve(m) {
+		go route(m)
 	}
-	go func() {
-		route(m)
-		r.flightMu.Lock()
-		defer r.flightMu.Unlock()
-		if ck := key(m.ID); r.flight[ck] == f && f.p == nil {
-			delete(r.flight, ck)
-		}
-	}()
+}
+
+// unreserve forgets a reserved request that is refused before it is sent;
+// it runs before the refusal goes out, so the client may reuse the id.
+func (r *router) unreserve(id *jsonrpc.Value) {
+	r.flightMu.Lock()
+	defer r.flightMu.Unlock()
+	if f := r.flight[key(id)]; f != nil && f.p == nil {
+		delete(r.flight, key(id))
+	}
 }
 
 // forward sends a reserved client request to one server with an id of the
@@ -137,6 +135,10 @@ func (r *router) forward(c *conn, m *jsonrpc.Message, params *jsonrpc.Value) {
 	}
 	r.flightMu.Lock()
 	f := r.flight[ck]
+	if f == nil { // unreserved by a refusal of a reused id
+		f = &flight{}
+		r.flight[ck] = f
+	}
 	cancelled := f.cancel != nil
 	_, dupToken := r.progress[p.token]
 	dupToken = dupToken && p.token != ""
