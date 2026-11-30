@@ -4,7 +4,7 @@
 
 > A security gateway for AI agents. MCP Bulwark sits between an agent and its MCP tools. It pins and inspects tool definitions, enforces least-privilege policy on every tool call, redacts secrets, and keeps a tamper-evident audit trail. Every protection is proven by an attack test that runs in CI.
 
-**Status: v0.1.0-rc.1 released (pre-release).** All eight v0.1 specs are done: the attack suite, the audited proxy, pinning, analyzers, the `tools` CLI, policy, secret redaction, and the signed, reproducible release pipeline. This project follows a spec-driven process ([docs/WORKFLOW.md](docs/WORKFLOW.md)): idea → design → specs → build. The [design document](DESIGN.md), [decision records](docs/adr/), [design review](docs/reviews/design-review-1.md), and [specs](specs/README.md) are part of the project. Every spec was checked by an independent reviewer session before merge.
+**Status: v0.1.0 released; v0.2 in progress.** All eight v0.1 specs are done: the attack suite, the audited proxy, pinning, analyzers, the `tools` CLI, policy, secret redaction, and the signed, reproducible release pipeline. This project follows a spec-driven process ([docs/WORKFLOW.md](docs/WORKFLOW.md)): idea → design → specs → build. The [design document](DESIGN.md), [decision records](docs/adr/), [design review](docs/reviews/design-review-1.md), and [specs](specs/README.md) are part of the project. Every spec was checked by an independent reviewer session before merge.
 
 ## The problem
 
@@ -70,7 +70,7 @@ No Go or Docker needed. The demo runs the eight attacks against harmless lab ser
 Download the Linux x86-64 demo archive and its signed checksums from a [release](https://github.com/1337-llama/Robust-MCP-Bulwark/releases) (other platforms are listed there; `gh` is the GitHub CLI):
 
 ```bash
-VERSION=v0.1.0-rc.1
+VERSION=v0.1.0
 ```
 
 <!-- download:begin -->
