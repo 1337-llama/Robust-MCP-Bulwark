@@ -9,7 +9,7 @@ Tools, prompts and templates go through one code path. The `Pins` interceptor (s
 | `prompt` | `prompts/list`, `prompts` | `name` | `prompts/get` (`params.name`) | `notifications/prompts/list_changed` | `prompts` |
 | `resource_template` | `resources/templates/list`, `resourceTemplates` | `uriTemplate` | `resources/read` (`params.uri`, AC-6) | `notifications/resources/list_changed` | `resources` |
 
-`resources/read` is the one guarded request that isn't keyed by name. Its check (AC-6) takes the URI and looks at three things: the visible templates, the hidden templates, and the URIs from the latest `resources/list`. Hidden templates are matched with spec 009's Level 1 matcher, moved to a shared `internal/uritmpl` package. A hidden template beyond Level 1 falls back to a prefix match. For routing, a template that can't be read must match nothing; for refusing, it must match broadly.
+`resources/read` is the one guarded request that isn't keyed by name. Its check (AC-6) takes the URI and looks at three things: the visible templates, the hidden templates, and the URIs from the latest `resources/list`. Hidden templates are matched with spec 009's Level 1 matcher, moved to a shared `internal/uritmpl` package. A hidden template beyond Level 1 falls back to a prefix match. For routing, a template that can't be read must match nothing; for refusing, it must match broadly. The visible-template exception takes exact Level 1 matches only, so the fallback can never widen what is allowed.
 
 ```mermaid
 flowchart LR
@@ -96,5 +96,6 @@ Pin store (`schema_version: 2`):
 |---|---|
 | Generalizing `Pins` breaks tool pinning | Spec 003's tests run unchanged against the tool kind before the new kinds are added (T2 comes first) |
 | A server lists a concrete resource with a hidden template's URI to get it read | That read is allowed by design (decision 56): concrete resources are analyzed only. The hidden template's description still never reaches the client |
-| Going back to v0.1 after a v2 save | v0.1 refuses `schema_version: 2`, which fails closed in `enforce` and is recorded in `warn` (spec 003's store error rule); the README says so |
-| A server changes its templates without any notification | The 2026-07-28 resources page describes `notifications/resources/list_changed` only for "the list of available resources" and defines no template notification. Bulwark treats it as marking the template view stale too, which at worst adds a re-check, and the age-based staleness of spec 003 AC-16a covers a server that sends nothing |
+| Going back to v0.1 after a v2 save | v0.1 refuses `schema_version: 2`, which fails closed in `enforce` and is recorded in `warn` (spec 003's store error rule); the README says the upgrade is one-way (AC-12) |
+| After the upgrade, `enforce` hides every prompt and template, because none is approved yet | Intended (fail closed), and stated in the README with the fix: one `learn` run or `tools approve` (AC-12) |
+| A server changes its templates without any notification | `notifications/resources/list_changed` is the only template change signal in 2026-07-28 and 2025-11-25 (the resources pages define no other); the 2026-07-28 page describes it for "the list of available resources". Bulwark treats it as marking the template view stale too, which at worst adds a re-check, and the age-based staleness of spec 003 AC-16a covers a server that sends nothing |
