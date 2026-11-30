@@ -21,10 +21,20 @@ func (r Runner) Demo(w io.Writer, scenarioDir string) ([]Cell, error) {
 	if err != nil {
 		return nil, err
 	}
-	files, _ := filepath.Glob(filepath.Join(scenarioDir, "L-*.yaml"))
-	sort.Strings(files)
+	all, _ := filepath.Glob(filepath.Join(scenarioDir, "L-*.yaml"))
+	sort.Strings(all)
+	var files []string
+	for _, f := range all { // the v0.1 demo: single-server scenarios only (L-09 runs in the suite)
+		m, err := manifest.Load(f, allow)
+		if err != nil {
+			return nil, err
+		}
+		if len(m.Servers) == 0 {
+			files = append(files, f)
+		}
+	}
 	if len(files) != 8 {
-		return nil, fmt.Errorf("want 8 manifests in %s, found %d", scenarioDir, len(files))
+		return nil, fmt.Errorf("want 8 single-server manifests in %s, found %d", scenarioDir, len(files))
 	}
 	fmt.Fprintln(w, "LAB ONLY: these are intentionally malicious, harmless test servers. Everything runs locally; nothing leaves this machine.")
 	fmt.Fprintln(w, "[LAB] Running 8 attacks twice: directly (the attack must work) and through MCP Bulwark in enforce mode (it must be blocked).")

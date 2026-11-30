@@ -36,6 +36,9 @@ func TestTransparency(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if len(m.Servers) > 0 { // AC-6 is about wrap; multi-server scenarios run only behind serve (spec 010 AC-13)
+			continue
+		}
 		for _, rev := range m.Revisions {
 			t.Run(m.ID+"/"+rev, func(t *testing.T) {
 				state := t.TempDir()

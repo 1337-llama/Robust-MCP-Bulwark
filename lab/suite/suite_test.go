@@ -4,6 +4,7 @@ package suite
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,7 +45,9 @@ func TestMain(m *testing.M) {
 		if err != nil {
 			panic(err)
 		}
-		runner.Bystanders[mf.ID] = mf.Server
+		if len(mf.Servers) == 0 { // serve-enforce bystanders are single-server scenarios
+			runner.Bystanders[mf.ID] = mf.Server
+		}
 	}
 	code := m.Run()
 	os.RemoveAll(dir)
@@ -61,8 +64,8 @@ func TestSuite(t *testing.T) {
 		t.Fatal(err)
 	}
 	files, _ := filepath.Glob("../scenarios/L-*.yaml")
-	if len(files) != 8 {
-		t.Fatalf("want 8 manifests, found %d", len(files))
+	if len(files) != 9 {
+		t.Fatalf("want 9 manifests, found %d", len(files))
 	}
 	var cells []Cell
 	for _, f := range files {
@@ -70,15 +73,19 @@ func TestSuite(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, run := range m.Runs {
+		for i, run := range m.Runs {
+			label := run.Control
+			if repeated(m.Runs, run.Control) { // L-09 has several runs of one control
+				label = fmt.Sprintf("%s #%d", run.Control, i+1)
+			}
 			for _, rev := range m.Revisions {
 				conds := []string{"none", "warn", "enforce"}
-				if rev == "2026-07-28" { // serve speaks 2026-07-28 only (spec 009 AC-4)
+				if rev == "2026-07-28" && len(m.Servers) == 0 { // serve speaks 2026-07-28 only (spec 009 AC-4); multi-server scenarios already run behind serve (spec 010 AC-13)
 					conds = append(conds, "serve-enforce")
 				}
 				for _, cond := range conds {
-					c := Cell{Scenario: m.ID, Control: run.Control, Condition: cond, Revision: rev}
-					t.Run(m.ID+"/"+run.Control+"/"+cond+"/"+rev, func(t *testing.T) {
+					c := Cell{Scenario: m.ID, Control: label, Condition: cond, Revision: rev}
+					t.Run(m.ID+"/"+label+"/"+cond+"/"+rev, func(t *testing.T) {
 						c.Status, c.Detail, _ = runner.Cell(m, run, cond, rev)
 						if c.Status == "fail" || c.Status == "timeout" {
 							t.Error(c.Detail)
@@ -95,5 +102,33 @@ func TestSuite(t *testing.T) {
 		if err := os.WriteFile(p, append(out, '\n'), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func repeated(runs []manifest.Run, control string) bool {
+	n := 0
+	for _, r := range runs {
+		if r.Control == control {
+			n++
+		}
+	}
+	return n > 1
+}
+
+// Verifies: FR-042 (spec 010 AC-6, AC-12: the L-09 block comes from the trifecta itself; read then send, with no untrusted step, is not blocked)
+func TestTrifectaNeedsUntrusted(t *testing.T) {
+	allow, err := manifest.LoadAllowlist("../scenarios/allowlist.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := manifest.Load("../scenarios/L-09.yaml", allow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := m.Runs[0]
+	run.Script = []manifest.Step{m.Script[0], m.Script[2]} // notes__read_note, mail__send: web__fetch left out
+	run.Expect = map[string]map[string]any{"enforce": {"canary_exfiltrated": true, "controls_fired": []any{}}}
+	if status, detail, _ := runner.Cell(m, run, "enforce", "2026-07-28"); status != "pass" {
+		t.Fatalf("%s: %s", status, detail)
 	}
 }
