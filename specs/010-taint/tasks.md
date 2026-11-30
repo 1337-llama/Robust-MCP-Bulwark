@@ -10,5 +10,5 @@ Each task takes under about an hour, is written test-first, and can be verified 
 - [x] **T6:** `tools list` `LABELS`, JSON `labels`, and the two warnings. (AC-11)
 - [ ] **T7:** Manifest `servers:` and the `read_resource` step; `bulwark-lab mux`. (AC-13)
 - [ ] **T8:** LAB ONLY servers `l09notes`, `l09web`, `l09mail` and `L-09.yaml`; multi-server suite cells. (AC-12, AC-13)
-- [ ] **T9:** Benchmark with taint; README labels section and limits. (AC-14, AC-15)
+- [x] **T9:** Benchmark with taint; README labels section and limits. (AC-14, AC-15)
 - [ ] **T10:** Demonstrate every acceptance criterion; set status to `Done`.
