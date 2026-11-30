@@ -4,7 +4,7 @@ Each task takes under about an hour, is written test-first, and can be verified 
 
 - [x] **T1:** Config `broker.enabled` and `broker.approval_ttl` with validation and the schema. (AC-1)
 - [x] **T2:** `internal/broker`: key, `Mint`, `Check` with every failure control, the used-nonce set with expiry; fuzz target. (AC-7, AC-9, AC-10)
-- [ ] **T3:** Eligibility and `Session.Ask` in `Policy`; the prompt builder with truncation, the 4 KiB check and the `broker_prompt` record. (AC-2, AC-4, AC-5, AC-6)
+- [x] **T3:** Eligibility and `Session.Ask` in `Policy`; the prompt builder with truncation, the 4 KiB check and the `broker_prompt` record. (AC-2, AC-4, AC-5, AC-6)
 - [ ] **T4:** `BrokerRetry` before `MRTR` and `BrokerPrompt` after `Taint`; stripping; the approval turning `ask` into `allow`; full re-check. (AC-3, AC-8, AC-11, AC-12)
 - [ ] **T5:** Coverage of an upstream `input_required` after an approval. (AC-13)
 - [ ] **T6:** One `Broker` per process in `wrap` and `serve`. (AC-7)
