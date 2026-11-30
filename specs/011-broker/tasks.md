@@ -10,4 +10,4 @@ Each task takes under about an hour, is written test-first, and can be verified 
 - [x] **T6:** One `Broker` per process in `wrap` and `serve`. (AC-7)
 - [x] **T7:** Manifest `request_state_from_step`; LAB ONLY `l11mail`, its policy and `L-11.yaml`; L-09 run 5 live. (AC-14, AC-15, AC-16)
 - [x] **T8:** Benchmark with the token check; README broker section. (AC-17, AC-18)
-- [ ] **T9:** Demonstrate every acceptance criterion; set status to `Done`.
+- [x] **T9:** Demonstrate every acceptance criterion; set status to `Done`.
