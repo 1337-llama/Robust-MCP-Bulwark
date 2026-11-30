@@ -298,11 +298,11 @@ func (r *router) fromClient(line []byte) {
 		case merge:
 			go r.list(m)
 		case prefix:
-			r.routePrefix(m)
+			r.routed(m, r.routePrefix)
 		case byURI:
-			go r.routeURI(m) // may list first (ensureIndex)
+			r.routed(m, r.routeURI) // may list first (ensureIndex)
 		case byRef:
-			go r.routeRef(m)
+			r.routed(m, r.routeRef)
 		default:
 			r.refuse(m, jsonrpc.CodeMethodNotFound, "Method not found")
 		}

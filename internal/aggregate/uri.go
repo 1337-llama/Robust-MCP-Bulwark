@@ -10,39 +10,41 @@ import (
 
 var varName = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
 
-// matchLevel1 reports whether uri matches an RFC 6570 Level 1 template: each
-// {var} matches one or more characters other than "/", "?" and "#". A
-// template with an operator, a variable list or a modifier (Level 2 to 4) or
-// a malformed one never matches, so it fails closed (AC-11).
-func matchLevel1(tmpl, uri string) bool {
+// level1 compiles an RFC 6570 Level 1 template: each {var} matches one or
+// more characters other than "/", "?" and "#". A template with an operator,
+// a variable list or a modifier (Level 2 to 4) or a malformed one gives nil
+// and never matches, so it fails closed (AC-11).
+func level1(tmpl string) *regexp.Regexp {
 	var re strings.Builder
 	re.WriteString("^")
 	for rest := tmpl; rest != ""; {
 		open := strings.IndexByte(rest, '{')
 		if open < 0 {
 			if strings.ContainsRune(rest, '}') {
-				return false
+				return nil
 			}
 			re.WriteString(regexp.QuoteMeta(rest))
 			break
 		}
 		if strings.ContainsRune(rest[:open], '}') {
-			return false
+			return nil
 		}
 		re.WriteString(regexp.QuoteMeta(rest[:open]))
 		end := strings.IndexByte(rest[open:], '}')
 		if end < 0 || !varName.MatchString(rest[open+1:open+end]) {
-			return false
+			return nil
 		}
 		re.WriteString(`[^/?#]+`)
 		rest = rest[open+end+1:]
 	}
 	re.WriteString("$")
-	ok, _ := regexp.MatchString(re.String(), uri)
-	return ok
+	return regexp.MustCompile(re.String())
 }
 
-type tmplOwner struct{ server, tmpl string }
+type tmplOwner struct {
+	server, tmpl string
+	re           *regexp.Regexp // nil unless Level 1
+}
 
 // ensureIndex builds the resource and template snapshots if no listing has
 // built them yet, so a read before any listing is routed the same way.
@@ -58,32 +60,36 @@ func (r *router) ensureIndex() {
 	}
 }
 
-// resolveURI applies AC-11's rule: the one live server that listed the exact
-// URI; else (for a completion ref) the one that declared that exact template
-// string; else the one live server with exactly one matching template.
+// resolveURI applies AC-11's rule. For a completion ref, the one server that
+// declared that exact template string owns it. Otherwise every server that
+// listed the exact URI or has a matching Level 1 template claims it, and it
+// routes only if exactly one server does: a server can't shadow another's
+// template by listing one of its URIs (T-23). Liveness doesn't change who
+// claims a URI; the caller checks that the owner is up.
 func (r *router) resolveURI(uri string, templateString bool) (*conn, string) {
 	r.ensureIndex()
 	r.snapMu.Lock()
-	owners := r.resIndex[uri]
-	tmpls := r.tmplIndex
+	owners, tmpls := r.resIndex[uri], r.tmplIndex
 	r.snapMu.Unlock()
-	pick := func(ids []string) (*conn, string) {
-		var live []*conn
+	return r.resolveIn(uri, templateString, owners, tmpls)
+}
+
+func (r *router) resolveIn(uri string, templateString bool, owners []string, tmpls []tmplOwner) (*conn, string) {
+	one := func(ids []string) (*conn, string) {
+		seen := map[string]bool{}
 		for _, id := range ids {
-			if c := r.byID(id); c != nil && c.isAlive() {
-				live = append(live, c)
-			}
+			seen[id] = true
 		}
-		switch len(live) {
+		switch len(seen) {
 		case 0:
 			return nil, ""
 		case 1:
-			return live[0], ""
+			if c := r.byID(ids[0]); c != nil {
+				return c, ""
+			}
+			return nil, ""
 		}
 		return nil, "aggregate:uri_conflict"
-	}
-	if c, why := pick(owners); c != nil || why != "" {
-		return c, why
 	}
 	if templateString {
 		var ids []string
@@ -92,20 +98,33 @@ func (r *router) resolveURI(uri string, templateString bool) (*conn, string) {
 				ids = append(ids, t.server)
 			}
 		}
-		if c, why := pick(ids); c != nil || why != "" {
+		if c, why := one(ids); c != nil || why != "" {
 			return c, why
 		}
 	}
-	var ids []string
+	ids := append([]string(nil), owners...)
 	for _, t := range tmpls {
-		if matchLevel1(t.tmpl, uri) {
+		if t.re != nil && t.re.MatchString(uri) {
 			ids = append(ids, t.server)
 		}
 	}
-	if c, why := pick(ids); c != nil || why != "" {
+	if c, why := one(ids); c != nil || why != "" {
 		return c, why
 	}
 	return nil, "aggregate:unknown_uri"
+}
+
+// routeTo forwards m to the URI's owner, or refuses it (AC-11, AC-16).
+func (r *router) routeTo(m *jsonrpc.Message, uri string, templateString bool, params *jsonrpc.Value) {
+	c, why := r.resolveURI(uri, templateString)
+	switch {
+	case c == nil:
+		r.refuseURI(m, uri, why)
+	case !c.isAlive():
+		r.refuse(m, jsonrpc.CodeInternal, "server "+c.id+" unavailable")
+	default:
+		r.forward(c, m, params)
+	}
 }
 
 func (r *router) refuseURI(m *jsonrpc.Message, uri, why string) {
@@ -121,12 +140,7 @@ func (r *router) routeURI(m *jsonrpc.Message) {
 		r.refuse(m, codeInvalidParams, "Invalid params: uri")
 		return
 	}
-	c, why := r.resolveURI(u.Str, false)
-	if c == nil {
-		r.refuseURI(m, u.Str, why)
-		return
-	}
-	r.forward(c, m, params)
+	r.routeTo(m, u.Str, false, params)
 }
 
 // routeRef routes completion/complete by its ref (AC-12).
@@ -151,12 +165,7 @@ func (r *router) routeRef(m *jsonrpc.Message) {
 		}
 		r.forward(c, m, with(params, map[string]*jsonrpc.Value{"ref": with(ref, map[string]*jsonrpc.Value{"name": str(rest)})}))
 	case typ == "ref/resource" && uri != nil && uri.Kind == jsonrpc.String:
-		c, why := r.resolveURI(uri.Str, true)
-		if c == nil {
-			r.refuseURI(m, uri.Str, why)
-			return
-		}
-		r.forward(c, m, params)
+		r.routeTo(m, uri.Str, true, params)
 	default:
 		r.refuse(m, codeInvalidParams, "Invalid params: ref")
 	}

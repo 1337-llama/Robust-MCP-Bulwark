@@ -82,14 +82,53 @@ func (r *router) byID(id string) *conn {
 }
 
 type flight struct {
-	c  *conn
-	up string // the upstream id
-	p  *pend
+	c      *conn
+	up     string // the upstream id; "" until it is sent
+	p      *pend
+	cancel *jsonrpc.Message // a client cancel that came before up was set
 }
 
-// forward sends a client request to one server with an id of the router's
-// own; the response is mapped back to the client's id. Its progressToken
-// goes to that server only (AC-14).
+// reserve registers a client request before it is routed, so that a cancel
+// that arrives while it is being routed isn't lost, and refuses an id that is
+// already in use (AC-14).
+func (r *router) reserve(m *jsonrpc.Message) *flight {
+	ck := key(m.ID)
+	f := &flight{}
+	r.flightMu.Lock()
+	_, dup := r.flight[ck]
+	if !dup {
+		r.flight[ck] = f
+	}
+	r.flightMu.Unlock()
+	if dup {
+		r.audit(audit.Record{Event: "route_refused", Direction: "c2s", Method: m.Method, JSONRPCID: jsonrpc.Serialize(m.ID), Reason: "Request id already in use"})
+		r.toClient(jsonrpc.ErrorResponse(m.ID, jsonrpc.CodeInvalid, "Request id already in use", nil))
+		return nil
+	}
+	return f
+}
+
+// routed runs route for a reserved request, then forgets the reservation if
+// route refused it rather than forwarding it.
+func (r *router) routed(m *jsonrpc.Message, route func(*jsonrpc.Message)) {
+	f := r.reserve(m)
+	if f == nil {
+		return
+	}
+	go func() {
+		route(m)
+		r.flightMu.Lock()
+		defer r.flightMu.Unlock()
+		if ck := key(m.ID); r.flight[ck] == f && f.p == nil {
+			delete(r.flight, ck)
+		}
+	}()
+}
+
+// forward sends a reserved client request to one server with an id of the
+// router's own; the response is mapped back to the client's id. Its
+// progressToken goes to that server only, and one already in use is refused
+// (AC-14).
 func (r *router) forward(c *conn, m *jsonrpc.Message, params *jsonrpc.Value) {
 	ck := key(m.ID)
 	p := &pend{client: m.ID}
@@ -97,27 +136,40 @@ func (r *router) forward(c *conn, m *jsonrpc.Message, params *jsonrpc.Value) {
 		p.token = key(t)
 	}
 	r.flightMu.Lock()
-	_, dup := r.flight[ck]
-	if !dup {
-		r.flight[ck] = &flight{c: c, p: p}
+	f := r.flight[ck]
+	cancelled := f.cancel != nil
+	_, dupToken := r.progress[p.token]
+	dupToken = dupToken && p.token != ""
+	if cancelled || dupToken {
+		delete(r.flight, ck)
+	} else {
+		f.c, f.p = c, p
 		if p.token != "" {
 			r.progress[p.token] = c
 		}
 	}
 	r.flightMu.Unlock()
-	if dup {
-		r.refuse(m, jsonrpc.CodeInvalid, "Request id already in use")
+	switch {
+	case cancelled: // the client gave up before it was sent
+		return
+	case dupToken:
+		r.refuse(m, jsonrpc.CodeInvalid, "progressToken already in use")
 		return
 	}
 	id := c.add(p)
-	r.flightMu.Lock()
-	r.flight[ck].up = id
-	r.flightMu.Unlock()
 	line := jsonrpc.Serialize(with(m.Root, map[string]*jsonrpc.Value{"id": {Kind: jsonrpc.Number, Num: id}, "params": params}))
 	if err := c.write(line); err != nil {
 		c.take(id)
 		r.done(p)
 		r.toClient(jsonrpc.ErrorResponse(m.ID, jsonrpc.CodeInternal, "server "+c.id+" unavailable", nil))
+		return
+	}
+	r.flightMu.Lock()
+	f.up = id
+	cm := f.cancel
+	r.flightMu.Unlock()
+	if cm != nil { // cancelled while it was being sent
+		r.sendCancel(f, cm)
 	}
 }
 
@@ -144,10 +196,23 @@ func (r *router) cancel(m *jsonrpc.Message) {
 		f = r.flight[key(rid)]
 	}
 	r.flightMu.Unlock()
-	if f == nil || f.up == "" {
+	if f == nil {
 		r.audit(audit.Record{Event: "route_refused", Direction: "c2s", Method: m.Method, Reason: "no such request"})
 		return
 	}
+	r.flightMu.Lock()
+	up := f.up
+	if up == "" { // not sent yet: forward drops it or cancels it once sent
+		f.cancel = m
+	}
+	r.flightMu.Unlock()
+	if up != "" {
+		r.sendCancel(f, m)
+	}
+}
+
+func (r *router) sendCancel(f *flight, m *jsonrpc.Message) {
+	params := m.Root.Get("params")
 	f.c.take(f.up)
 	r.done(f.p)
 	f.c.write(jsonrpc.Serialize(with(m.Root, map[string]*jsonrpc.Value{"params": with(params, map[string]*jsonrpc.Value{"requestId": {Kind: jsonrpc.Number, Num: f.up}})})))
@@ -338,7 +403,7 @@ func (r *router) snapshot(method, key string) *snapshot {
 		for i, items := range lists {
 			for _, it := range items {
 				if v := it.Get(field); v != nil && v.Kind == jsonrpc.String {
-					r.tmplIndex = append(r.tmplIndex, tmplOwner{cs[i].id, v.Str})
+					r.tmplIndex = append(r.tmplIndex, tmplOwner{cs[i].id, v.Str, level1(v.Str)})
 				}
 			}
 		}

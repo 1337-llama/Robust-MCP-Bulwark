@@ -163,3 +163,41 @@ func TestDuplicateID(t *testing.T) {
 		t.Errorf("duplicate id: %v", m)
 	}
 }
+
+// Verifies: FR-041 (spec 009 AC-14: one progressToken in flight at a time)
+func TestDuplicateToken(t *testing.T) {
+	a := &scripted{id: "a", hold: true}
+	c := open(t, Options{Upstreams: []Upstream{a.upstream()}})
+	defer c.close()
+	call := func(id string) string {
+		return `{"jsonrpc":"2.0","id":` + id + `,"method":"tools/call","params":{"name":"a__slow","arguments":{},"_meta":{"progressToken":"tok","io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`
+	}
+	c.send(call("1"))
+	time.Sleep(50 * time.Millisecond)
+	if e, _ := c.call(call("2"))["error"].(map[string]any); e == nil || e["code"] != float64(-32600) {
+		t.Errorf("duplicate progressToken was not refused")
+	}
+}
+
+// Verifies: FR-041 (spec 009 AC-14: a cancel that arrives while the request is still being routed is not lost)
+func TestEarlyCancel(t *testing.T) {
+	gate := make(chan struct{})
+	a := &resourcer{resources: []string{"file:///a.txt"}}
+	c := open(t, Options{Upstreams: []Upstream{fakeServer("a", func(method string, params *jsonrpc.Value) string {
+		if method == "resources/list" {
+			<-gate // the read waits for the index here
+		}
+		return a.handle(method, params)
+	})}})
+	c.send(req("1", "resources/read", `"uri":"file:///a.txt"`),
+		`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}`)
+	time.Sleep(50 * time.Millisecond)
+	close(gate)
+	if m := c.call(req("2", "resources/read", `"uri":"file:///a.txt"`)); m["id"] != float64(2) {
+		t.Errorf("client got %v, want only the response to 2", m)
+	}
+	c.close()
+	if len(a.calls) != 1 {
+		t.Errorf("a got %v, want only the second read", a.calls)
+	}
+}
