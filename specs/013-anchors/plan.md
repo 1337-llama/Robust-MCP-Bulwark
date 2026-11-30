@@ -5,9 +5,9 @@ Everything lives in `internal/audit` and the `audit` subcommands of `cmd/bulwark
 
 - **`audit.Head(r)`** reads a file the way `Verify` does and returns the record count and the last record's hash, counting only complete, newline-terminated lines (AC-2). `Verify` gets the same rule for a trailing partial line, so the two commands always agree on `N`.
 - **`audit.Anchor`** is the four-field line of AC-1, marshalled with `internal/canon` (RFC 8785), and parsed strictly (AC-4): unknown or missing fields are errors.
-- **`audit.Check(r, a)`** walks the chain up to record `a.Records` and returns `ok`, `truncated(n)` or `mismatch` (AC-5). It reuses `Verify`'s per-record checks, so a file whose chain breaks before the anchored record is reported `TRUNCATED` with the number of valid records.
+- **`audit.Check(r, a)`** walks the chain up to record `a.Records`, recomputing each hash, and returns `ok`, `truncated(n)` or `mismatch` (AC-5). It reuses `Verify`'s per-record checks, so a file whose chain breaks before the anchored record is reported `TRUNCATED` with the number of valid records.
 - **`checkpoint`** lists files with the existing `auditFiles`, syncs each, calls `Head`, and prints lines (AC-1–AC-3).
-- **`verify --anchor`** parses the whole anchor file first (exit 2 on any bad line), then prints the anchor results, then the usual chain results with `(not anchored)` where it applies, then the AC-7 note (AC-4–AC-7). Files are opened as `<state dir>/audit/<server_id>/<file>` with `O_NOFOLLOW` where the OS has it, and an `Lstat` check elsewhere (AC-8).
+- **`verify --anchor`** parses the whole anchor file first (exit 2 on any bad line), then prints the anchor results, then the usual chain results with `(not anchored)` where it applies, then the AC-7 note (AC-4–AC-7). Files are opened as `<state dir>/audit/<server_id>/<file>`; the server directory and the file are each checked with `Lstat` and the file is opened with `O_NOFOLLOW` where the OS has it (AC-8).
 
 ```mermaid
 sequenceDiagram
