@@ -177,7 +177,7 @@ func wrap(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	srv, err := newServer(ctx, cfg, id, effective, *stateDir, argv, digest, cfgDigest, stderr, &taint.Set{})
+	srv, err := newServer(ctx, cfg, id, effective, *stateDir, argv, digest, cfgDigest, stderr, &taint.Set{}, newBroker(cfg))
 	if err != nil {
 		return fail("%v", err)
 	}
