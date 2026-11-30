@@ -145,7 +145,10 @@ func (b *Broker) Forwarded(server, id string, c *Cover) {
 
 // Answered ends a forwarded call. If the upstream answered with its own
 // input_required, the cover waits for the client's retry of that result,
-// keyed by its requestState ("" when it has none).
+// keyed by its requestState ("" when it has none). A new round with the
+// same state replaces a used entry on purpose: spec 006 matches retries by
+// state too, so that retry belongs to the new round, and one call per round
+// still holds. Keeping the used marker would block a legitimate next round.
 func (b *Broker) Answered(server, id string, inputRequired bool, state string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

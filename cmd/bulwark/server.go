@@ -9,6 +9,7 @@ import (
 
 	"github.com/1337-llama/robust-mcp-bulwark/internal/analyzers"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/audit"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/broker"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/config"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/mcprev"
@@ -31,7 +32,10 @@ type server struct {
 
 func (s *server) Close() { s.Audit.Close() }
 
-func newServer(ctx context.Context, cfg *config.Config, id, mode, stateDir string, argv []string, digest, cfgDigest string, stderr io.Writer, tset *taint.Set) (*server, error) {
+// newServer builds one server's gateway. tset and bk are the process's taint
+// set and approval broker (nil when broker.enabled is false), shared by every
+// server of a serve process (spec 010 AC-3, spec 011 AC-7).
+func newServer(ctx context.Context, cfg *config.Config, id, mode, stateDir string, argv []string, digest, cfgDigest string, stderr io.Writer, tset *taint.Set, bk *broker.Broker) (*server, error) {
 	baseline := cfg.Policy.BaselineAllow == nil || *cfg.Policy.BaselineAllow
 	engine, err := policy.Load(cfg.Policy.Dirs, baseline, cfg.Policy.EvalTimeout.Duration) // spec 006 AC-4: every mode
 	if err != nil {
@@ -62,21 +66,23 @@ func newServer(ctx context.Context, cfg *config.Config, id, mode, stateDir strin
 	if sc, ok := cfg.Servers[id]; ok {
 		pins.MaxAge, pins.MinAge = sc.PinRecheckMaxAge.Duration, sc.PinRecheckMinAge.Duration
 	}
+	event := func(e string, rid *jsonrpc.Value, d map[string]any) {
+		aw.Write(audit.Record{Event: e, ServerID: id, JSONRPCID: jsonrpc.Serialize(rid), Detail: d})
+	}
 	chain := pipeline.Chain{
 		pipeline.Revision{Conn: conn},
 		&pipeline.RateLimit{PerSecond: cfg.Limits.NotificationsPerSecond, Now: time.Now, OnListChanged: pins.MarkStale},
+		&pipeline.BrokerRetry{Broker: bk, ServerID: id}, // spec 011: before the MRTR check, which never sees Bulwark's own round trip (AC-8)
 		&pipeline.MRTR{Table: &mrtr.Table{Now: time.Now}, Enforce: cfg.MRTR.Mode == "enforce", // spec 006: before the pin check
 			Event: func(d map[string]any) { aw.Write(audit.Record{Event: "mrtr_input_required", ServerID: id, Detail: d}) }},
 		pins,
 		&pipeline.Secrets{Requests: cfg.Secrets.Requests, Results: cfg.Secrets.Results}, // spec 007: before the policy
 		pipeline.Inspect{Analyzers: set},
 		&pipeline.Policy{Engine: engine, Store: pins.Store, ServerID: id, CommandDigest: digest, Roles: cfg.Servers[id].ArgRoles, Observed: pins.Observed,
-			Taint: tset, Labels: cfg.Servers[id].Labels},
-		&pipeline.Taint{Set: tset, Labels: cfg.Servers[id].Labels, Max: cfg.Limits.MaxOutstandingRequests, // spec 010: last, after the policy (AC-7)
-			Event: func(e string, rid *jsonrpc.Value, d map[string]any) {
-				aw.Write(audit.Record{Event: e, ServerID: id, JSONRPCID: jsonrpc.Serialize(rid), Detail: d})
-			},
-			Warn: func(w string) { fmt.Fprintln(stderr, "bulwark: warning:", w) }},
+			Taint: tset, Labels: cfg.Servers[id].Labels, Broker: bk},
+		&pipeline.Taint{Set: tset, Labels: cfg.Servers[id].Labels, Max: cfg.Limits.MaxOutstandingRequests, // spec 010: after the policy (AC-7)
+			Event: event, Warn: func(w string) { fmt.Fprintln(stderr, "bulwark: warning:", w) }},
+		&pipeline.BrokerPrompt{Broker: bk, ServerID: id, MAC: aw.MAC, Event: event}, // spec 011: after the taint check (AC-3)
 	}
 	return &server{Audit: aw, Options: proxy.Options{
 		Mode: mode, ServerID: id, MaxMessage: cfg.Limits.MaxMessageBytes, MaxDepth: cfg.Limits.MaxDepth,
@@ -84,4 +90,13 @@ func newServer(ctx context.Context, cfg *config.Config, id, mode, stateDir strin
 		Digest: digest, ConfigDigest: cfgDigest, Version: version,
 		OnStart: func(g pipeline.Gateway) { pins.Attach(g); go pins.Watch(ctx, g, time.Second) }, // AC-14a: the 1 s event tier
 	}}, nil
+}
+
+// newBroker is the process's approval broker, with a fresh in-memory key, or
+// nil when broker.enabled is false, so an ask stays v0.1's deny (spec 011 AC-1, AC-7).
+func newBroker(cfg *config.Config) *broker.Broker {
+	if !*cfg.Broker.Enabled {
+		return nil
+	}
+	return broker.New(cfg.Broker.ApprovalTTL.Duration, time.Now)
 }

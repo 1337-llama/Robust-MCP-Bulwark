@@ -10,6 +10,7 @@ __pycache__/
 
 # Go
 /bin/
+/bulwark
 
 # Local state and logs (never commit audit logs or pin stores from real use)
 /state/

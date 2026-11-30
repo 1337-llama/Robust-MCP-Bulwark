@@ -135,7 +135,7 @@ func serve(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}()
 	var ups []aggregate.Upstream
-	tset := &taint.Set{} // one taint set for every server (spec 010 AC-3)
+	tset, bk := &taint.Set{}, newBroker(cfg) // one taint set and one broker for every server (spec 010 AC-3, spec 011 AC-7)
 	for _, id := range ids {
 		s := cfg.Servers[id]
 		mode := s.Mode
@@ -146,7 +146,7 @@ func serve(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if err != nil {
 			return fail("servers.%s: %v", id, err)
 		}
-		srv, err := newServer(ctx, cfg, id, mode, *stateDir, s.Command, digest, cfgDigest, stderr, tset)
+		srv, err := newServer(ctx, cfg, id, mode, *stateDir, s.Command, digest, cfgDigest, stderr, tset, bk)
 		if err != nil {
 			return fail("servers.%s: %v", id, err)
 		}
