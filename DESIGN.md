@@ -4,7 +4,7 @@
 | Field | Value |
 |---|---|
 | Status | **Approved on merge of design 03.** Design review 1 passed: [docs/reviews/design-review-1.md](docs/reviews/design-review-1.md). §8 is a v0.3 placeholder by design |
-| Version | 0.13.4 |
+| Version | 0.13.5 |
 | Last updated | 2026-11-30 |
 | Idea brief | [IDEA.md](IDEA.md) |
 | Reviewers | Staff security engineer, SRE, ML engineer (roles) |
@@ -37,6 +37,7 @@
 | 0.13.1 | 2026-11-29 | From spec 009 and its review (§5.11): URI template routing is RFC 6570 Level 1 only, and a URI no server matches is recorded as `aggregate:unknown_uri`; `resources/subscribe` is gone in 2026-07-28, so resource subscriptions go through the listen filter, which is split per server; acknowledgments merge per type and per URI owner; `completions` joins the capability union. L-11 lists four runs |
 | 0.13.2 | 2026-11-29 | From spec 010 (§5.12): the taint check runs last in each server's chain, after policy; `taint` records go to the stream of the server that caused them, not `_gateway`; the L-09 "nothing labeled" run is now "only `read_note` labeled"; resource label patterns match per segment with a final `**`; taint blocks on `prompts/get` and `resources/read` use `-32011`; the broker runs the taint check before it prompts (§5.13) |
 | 0.13.3 | 2026-11-30 | Spec 009 built and Done (§5.11): a URI routes only if exactly one server claims it, by listing or template, so an exact listing can't shadow another server's template (T-23, found in review); only acknowledged `list_changed` invalidates; `resources/updated` only for acknowledged URIs and their sub-resources; a restarted server that fails discover is stopped and retried |
+| 0.13.5 | 2026-11-30 | From spec 012 (§5.14): the HTTP transport is a stdio-shaped adapter behind one `proxy.Run` option, not a new `Upstream` interface; a dropped listen stream ends the whole client listen instead of being reopened, and has no idle timeout; `url:` is for `serve` only; `Mcp-Param-*` comes from the server's own latest listing; the CI trace allows loopback sockets, tied per program (decisions 61, 62) |
 | 0.13.4 | 2026-11-30 | From spec 011 (§5.13): the broker token has a fixed `bwk1.` prefix and an RFC 8785 payload, and a `bwk1.` retry is checked before the MRTR check; broker records go to the called server's stream, not `_gateway` (§5.11); L-11 has five runs (§10.3, M4) |
 | 0.12.0 | 2026-11-29 | Design 04 (v0.2 scope and requirements): §1.2.1 v0.2 scope, FR-040…FR-043 made testable plus FR-047 (audit anchors) and FR-048 (prompt and resource pinning), NFR-007/NFR-014 amended for outbound HTTP to configured upstreams (ADR-0005), FR-002 lab HTTP servers on loopback, M4 exit criteria, spec backlog 009–014 (decisions 48–56). Architecture, threat model and detailed design for v0.2 follow in design 05 |
 | 0.11.18 | 2026-11-29 | §11: the Windows pin store lock is `LockFileEx` (released on crash, so no stale-lock breaking), and its tests run on a Windows CI job |
@@ -305,7 +306,7 @@ The MCP client launches `bulwark wrap -- <server command>` instead of the server
 | `internal/redact` | Secret detectors (patterns in v0.1; entropy later) for arguments, MRTR input responses, and results | FR-025, FR-035 |
 | `internal/audit` | Hash-chained JSONL writer, `verify`, `tail` | FR-026, NFR-006 |
 | `internal/config` | YAML configuration with JSON Schema validation | — |
-| `internal/upstream` (v0.2) | The `Upstream` interface; `stdio` (child process) and `httpup` (Streamable HTTP, the only package allowed to import `net/http`, ADR-0005) | FR-040 |
+| `internal/upstream/httpup` (v0.2) | Streamable HTTP, presented to the proxy as a child process's stdin and stdout; the only package allowed to import `net/http` (ADR-0005) | FR-040 |
 | `internal/aggregate` (v0.2) | The `serve` router: namespaces, ID mapping, merged listings, discovery, listen fan-out, failure isolation (§5.11) | FR-041 |
 | `internal/taint` (v0.2) | Session taint set and the `taint:trifecta` check (§5.12) | FR-042 |
 | `internal/broker` (v0.2) | Approval prompts and signed `requestState` (§5.13) | FR-043 |
@@ -769,12 +770,12 @@ sequenceDiagram
 ### 5.14 v0.2: Streamable HTTP upstream (`internal/upstream/httpup`, FR-040)
 | Item | Design |
 |---|---|
-| Interface | `internal/upstream` defines `Upstream { Send(msg); Recv() msg; Cancel(id); Close() }`. `stdio` (the v0.1 child-process code, moved) and `httpup` implement it; the pipeline doesn't know which |
-| Requests | One POST per client request: `Content-Type: application/json`, `Accept: application/json, text/event-stream`, `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` and `Mcp-Param-*` computed from the **serialized body Bulwark forwards** (after the pipeline), with the Base64 sentinel where required. Bulwark sends no notifications upstream on HTTP |
+| Interface | `httpup.Run` reads the lines the per-server proxy would write to a child's stdin and writes back what a child would print; `proxy.Run` uses it in place of `exec` when a server has `url:`. The pipeline and the router don't know which (decision 61). `url:` is accepted by `serve` only; `wrap` stays stdio |
+| Requests | One POST per client request: `Content-Type: application/json`, `Accept: application/json, text/event-stream`, `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` and `Mcp-Param-*` computed from the **serialized body Bulwark forwards** (after the pipeline), with the Base64 sentinel where required. `Mcp-Param-*` annotations come from that server's latest `tools/list`. Bulwark sends no notifications upstream on HTTP |
 | Responses | Bulwark sends `Accept-Encoding: identity` and refuses any other `Content-Encoding`, so sizes are real bytes. `application/json`: one message. `text/event-stream`: a line-based SSE reader that accepts `data:` lines and comments, bounds every line, event and response by `max_message_bytes`, applies `notifications_per_second` to request streams as well as the listen stream, and ends at the final response for the request ID. Each message goes through the same strict parser as stdio (FR-028) |
 | Status codes | 2xx → as above; 400/404 with a JSON-RPC error → that error to the client; other statuses → a gateway error (`-32603`, "upstream HTTP <code>") and an audit record. Redirects are never followed |
-| Listen stream | One long-lived `subscriptions/listen` POST per subscribed client; notifications held to `notifications_per_second`; reopened with backoff if it drops |
-| Timeouts | `http_connect_timeout` 10 s, `http_response_header_timeout` 30 s, `http_idle_timeout` 60 s between events, and a total `http_request_timeout` (default 300 s) per request stream that comment keep-alives don't extend. The listen stream has only the idle timeout, and keep-alive comments reset it |
+| Listen stream | One long-lived `subscriptions/listen` POST per subscribed client; notifications held to `notifications_per_second`. It has no idle or total timeout (TCP keep-alive detects a dead peer). If it drops, the whole client listen ends: the other parts are cancelled, the client gets its listen result and listens again, and an `http.listen_closed` record is written (decision 62) |
+| Timeouts | `http_connect_timeout` 10 s, `http_response_header_timeout` 30 s, `http_idle_timeout` 60 s between events, and a total `http_request_timeout` (default 300 s) per request stream that comment keep-alives don't extend. The listen stream has neither, because a quiet server may send no keep-alives |
 | TLS and tokens | `https` with system roots and no skip-verify option; `http` only for IP literals in `127.0.0.0/8` or `::1` (a name like `localhost` doesn't count). `Authorization: Bearer <token>` from `token_env` or `token_file`, only to the configured origin; the token value is added to the redaction list for audit and stderr |
 | Not supported | 2025-11-25 HTTP (sessions, GET stream, server requests on SSE), HTTP+SSE (2024-11-05), OAuth, and HTTP proxies: proxy environment variables are ignored, so every connection goes to a configured upstream (NFR-014) |
 
@@ -1313,6 +1314,8 @@ Nothing that backs a README claim is on this list: each cut removes a claim alon
 | 58 | `serve` lists each upstream in full and pages the merged list with its own cursor | Upstream cursors can't be merged, and pin views already work on whole listings (decision 45); `limits` bound the cost | — | 2026-11-29 |
 | 59 | The broker's `requestState` is an HMAC-SHA256 token with a per-process in-memory key, a 120 s default expiry and an in-memory single-use set; an approved retry still runs the full pipeline | No new dependency and nothing on disk to steal; the process is the session (FR-042), so tokens can't outlive it; re-checking stops taint or pin changes between prompt and retry from riding on an approval | — | 2026-11-29 |
 | 60 | A resource URI routes only when exactly one server claims it, by an exact listing or a matching Level 1 template; an exact listing has no precedence over another server's template | Precedence by specificity lets a server capture another's reads by listing one of its URIs (T-23, found in review of spec 009); refusing a shared claim fails closed. Rejected: exact listing first (the original rule) | — | 2026-11-30 |
+| 61 | The HTTP upstream is a stdio-shaped adapter (`httpup.Run` on the proxy's child stdin and stdout), not a new `Upstream` interface | One option in `proxy.Run` instead of moving the tested v0.1 child-process code; `wrap` is unchanged byte for byte. Rejected: §5.14's original `Send/Recv/Cancel/Close` interface | — | 2026-11-30 |
+| 62 | A dropped HTTP listen stream ends the whole client listen, and the listen stream has no idle timeout | Ending only that part is silent when other servers have parts (found in review); 2026-07-28 has no replay, so the client must re-list either way, and ending the listen tells it to. Rejected: reopen with backoff and synthetic notifications (more code for a rare event), end only the part | — | 2026-11-30 |
 
 ### 14.2 Open questions
 None block v0.1. Q1 (deny format) is closed by §6.6, and Q2 (pin store and server identity) by §5.3. Open for later versions:
