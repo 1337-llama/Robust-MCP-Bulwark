@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -80,14 +81,172 @@ func (r *router) byID(id string) *conn {
 	return nil
 }
 
-// forward sends a client request to one server with an id of the router's
-// own; the response is mapped back to the client's id (AC-14).
+type flight struct {
+	c      *conn
+	up     string // the upstream id; "" until it is sent
+	p      *pend
+	cancel *jsonrpc.Message // a client cancel that came before up was set
+}
+
+// reserve registers a client request before it is routed, so that a cancel
+// that arrives while it is being routed isn't lost, and refuses an id that is
+// already in use (AC-14).
+func (r *router) reserve(m *jsonrpc.Message) bool {
+	ck := key(m.ID)
+	r.flightMu.Lock()
+	_, dup := r.flight[ck]
+	if !dup {
+		r.flight[ck] = &flight{}
+	}
+	r.flightMu.Unlock()
+	if dup {
+		r.audit(audit.Record{Event: "route_refused", Direction: "c2s", Method: m.Method, JSONRPCID: jsonrpc.Serialize(m.ID), Reason: "Request id already in use"})
+		r.toClient(jsonrpc.ErrorResponse(m.ID, jsonrpc.CodeInvalid, "Request id already in use", nil))
+	}
+	return !dup
+}
+
+// routed reserves a request, then routes it off the reader goroutine.
+func (r *router) routed(m *jsonrpc.Message, route func(*jsonrpc.Message)) {
+	if r.reserve(m) {
+		go route(m)
+	}
+}
+
+// unreserve forgets a reserved request that is refused before it is sent;
+// it runs before the refusal goes out, so the client may reuse the id.
+func (r *router) unreserve(id *jsonrpc.Value) {
+	r.flightMu.Lock()
+	defer r.flightMu.Unlock()
+	if f := r.flight[key(id)]; f != nil && f.p == nil {
+		delete(r.flight, key(id))
+	}
+}
+
+// forward sends a reserved client request to one server with an id of the
+// router's own; the response is mapped back to the client's id. Its
+// progressToken goes to that server only, and one already in use is refused
+// (AC-14).
 func (r *router) forward(c *conn, m *jsonrpc.Message, params *jsonrpc.Value) {
-	id := c.add(&pend{client: m.ID})
+	ck := key(m.ID)
+	p := &pend{client: m.ID}
+	if t := params.Get("_meta").Get("progressToken"); t != nil {
+		p.token = key(t)
+	}
+	r.flightMu.Lock()
+	f := r.flight[ck]
+	if f == nil { // unreserved by a refusal of a reused id
+		f = &flight{}
+		r.flight[ck] = f
+	}
+	cancelled := f.cancel != nil
+	_, dupToken := r.progress[p.token]
+	dupToken = dupToken && p.token != ""
+	if cancelled || dupToken {
+		delete(r.flight, ck)
+	} else {
+		f.c, f.p = c, p
+		if p.token != "" {
+			r.progress[p.token] = c
+		}
+	}
+	r.flightMu.Unlock()
+	switch {
+	case cancelled: // the client gave up before it was sent
+		return
+	case dupToken:
+		r.refuse(m, jsonrpc.CodeInvalid, "progressToken already in use")
+		return
+	}
+	id := c.add(p)
 	line := jsonrpc.Serialize(with(m.Root, map[string]*jsonrpc.Value{"id": {Kind: jsonrpc.Number, Num: id}, "params": params}))
 	if err := c.write(line); err != nil {
 		c.take(id)
+		r.done(p)
 		r.toClient(jsonrpc.ErrorResponse(m.ID, jsonrpc.CodeInternal, "server "+c.id+" unavailable", nil))
+		return
+	}
+	r.flightMu.Lock()
+	f.up = id
+	cm := f.cancel
+	r.flightMu.Unlock()
+	if cm != nil { // cancelled while it was being sent
+		r.sendCancel(f, cm)
+	}
+}
+
+// done forgets a client request that got its response or was cancelled.
+func (r *router) done(p *pend) {
+	r.flightMu.Lock()
+	defer r.flightMu.Unlock()
+	if f := r.flight[key(p.client)]; f != nil && f.p == p {
+		delete(r.flight, key(p.client))
+	}
+	if p.token != "" {
+		delete(r.progress, p.token)
+	}
+}
+
+// cancel sends a client's notifications/cancelled only to the server holding
+// that request, with the router's id for it; a late response is dropped (AC-14).
+func (r *router) cancel(m *jsonrpc.Message) {
+	params := m.Root.Get("params")
+	rid := params.Get("requestId")
+	r.flightMu.Lock()
+	var f *flight
+	if rid != nil {
+		f = r.flight[key(rid)]
+	}
+	r.flightMu.Unlock()
+	if f == nil {
+		r.audit(audit.Record{Event: "route_refused", Direction: "c2s", Method: m.Method, Reason: "no such request"})
+		return
+	}
+	r.flightMu.Lock()
+	up := f.up
+	if up == "" { // not sent yet: forward drops it or cancels it once sent
+		f.cancel = m
+	}
+	r.flightMu.Unlock()
+	if up != "" {
+		r.sendCancel(f, m)
+	}
+}
+
+func (r *router) sendCancel(f *flight, m *jsonrpc.Message) {
+	params := m.Root.Get("params")
+	f.c.take(f.up)
+	r.done(f.p)
+	f.c.write(jsonrpc.Serialize(with(m.Root, map[string]*jsonrpc.Value{"params": with(params, map[string]*jsonrpc.Value{"requestId": {Kind: jsonrpc.Number, Num: f.up}})})))
+}
+
+// fromServer handles a server's notification outside a listen stream (AC-14).
+func (r *router) fromServer(c *conn, m *jsonrpc.Message) {
+	drop := func(reason string) {
+		r.audit(audit.Record{Event: "route_refused", Direction: "s2c", Method: m.Method, Reason: reason, Detail: map[string]any{"server_id": c.id}})
+	}
+	switch m.Method {
+	case "notifications/progress":
+		t := m.Root.Get("params").Get("progressToken")
+		r.flightMu.Lock()
+		owner := (*conn)(nil)
+		if t != nil {
+			owner = r.progress[key(t)]
+		}
+		r.flightMu.Unlock()
+		if owner != c {
+			drop("aggregate:foreign_progress")
+			return
+		}
+		r.toClient(jsonrpc.Serialize(m.Root))
+	case "notifications/message": // deprecated; only while the server holds a client request
+		if !c.holdsClientRequest() {
+			drop("aggregate:log_outside_request")
+			return
+		}
+		r.toClient(jsonrpc.Serialize(m.Root))
+	default: // listen notifications: spec 009 T9
+		drop("not routed")
 	}
 }
 
@@ -116,6 +275,9 @@ func (r *router) routePrefix(m *jsonrpc.Message) {
 	r.forward(c, m, with(params, map[string]*jsonrpc.Value{"name": str(rest)}))
 }
 
+// listKeys maps each listing method to its result array.
+var listKeys = map[string]string{"tools/list": "tools", "prompts/list": "prompts", "resources/list": "resources", "resources/templates/list": "resourceTemplates"}
+
 type snapshot struct {
 	key   string // "tools" or "prompts"
 	size  int    // bytes of items
@@ -126,7 +288,7 @@ type snapshot struct {
 
 // list answers tools/list and prompts/list from a merged snapshot (AC-6, AC-7, AC-9).
 func (r *router) list(m *jsonrpc.Message) {
-	key := strings.TrimSuffix(m.Method, "/list")
+	key := listKeys[m.Method]
 	var snap *snapshot
 	offset := 0
 	if cur := m.Root.Get("params").Get("cursor"); cur != nil {
@@ -187,8 +349,16 @@ func (r *router) snapshot(method, key string) *snapshot {
 	}
 	wg.Wait()
 	s := &snapshot{key: key}
+	field := map[string]string{"resources": "uri", "resourceTemplates": "uriTemplate"}[key]
+	owners := map[string][]string{} // resource URI or template string -> the servers that list it
 	for i, items := range lists {
 		for _, it := range items {
+			if field != "" { // resources keep their URIs (decision 58)
+				if v := it.Get(field); v != nil && v.Kind == jsonrpc.String && !slices.Contains(owners[v.Str], cs[i].id) {
+					owners[v.Str] = append(owners[v.Str], cs[i].id)
+				}
+				continue
+			}
 			n := it.Get("name")
 			if n == nil || n.Kind != jsonrpc.String || n.Str == "" {
 				continue
@@ -202,11 +372,44 @@ func (r *router) snapshot(method, key string) *snapshot {
 			s.items, s.size = append(s.items, b), s.size+len(b)
 		}
 	}
+	if field != "" { // AC-8: a URI or template claimed by two servers is left out for both
+		conflicts := map[string]bool{}
+		for _, items := range lists {
+			for _, it := range items {
+				v := it.Get(field)
+				if v == nil || v.Kind != jsonrpc.String {
+					continue
+				}
+				if len(owners[v.Str]) > 1 {
+					if !conflicts[v.Str] {
+						conflicts[v.Str] = true
+						r.audit(audit.Record{Event: "route_refused", Method: method, Reason: "aggregate:uri_conflict", Detail: map[string]any{field: v.Str, "server_ids": owners[v.Str]}})
+					}
+					continue
+				}
+				b := jsonrpc.Serialize(it)
+				s.items, s.size = append(s.items, b), s.size+len(b)
+			}
+		}
+	}
 	s.ttl, s.scope = cacheFields(results)
 	b := make([]byte, 16)
 	rand.Read(b)
 	id := hex.EncodeToString(b)
 	r.snapMu.Lock()
+	switch key { // the routing index of AC-11, from the latest listing
+	case "resources":
+		r.resIndex = owners
+	case "resourceTemplates":
+		r.tmplIndex = []tmplOwner{}
+		for i, items := range lists {
+			for _, it := range items {
+				if v := it.Get(field); v != nil && v.Kind == jsonrpc.String {
+					r.tmplIndex = append(r.tmplIndex, tmplOwner{cs[i].id, v.Str, level1(v.Str)})
+				}
+			}
+		}
+	}
 	r.snaps[id] = s
 	r.snapOrder = append(r.snapOrder, id)
 	r.snapBytes += s.size
