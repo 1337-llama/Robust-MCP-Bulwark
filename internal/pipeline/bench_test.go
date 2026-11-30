@@ -156,9 +156,10 @@ func routerHops(t testing.TB, n int) []time.Duration {
 	return samples
 }
 
-func p95(samples []time.Duration) time.Duration {
+// quantile returns the q-th quantile, q in per mille.
+func quantile(samples []time.Duration, q int) time.Duration {
 	sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
-	return samples[len(samples)*95/100]
+	return samples[len(samples)*q/1000]
 }
 
 // Verifies: NFR-004 (spec 002 AC-31, spec 003 AC-21 with pinning, spec 004 AC-22 with analyzers, spec 006 AC-21 with policy, spec 007 AC-11 with secret scanning, spec 009 AC-19 with the router hop: p95 per message < 5 ms, in process, upstream excluded)
@@ -175,11 +176,13 @@ func TestLatencyGate(t *testing.T) {
 			samples = append(samples, time.Since(t0))
 		}
 	}
-	// Under serve a message also crosses the router. The sum of the two p95s
-	// bounds the p95 of the sum, so gating it is conservative.
-	pipe, hop := p95(samples), p95(routerHops(t, 2000))
-	t.Logf("p95: pipeline %v over %d messages, router round trip %v, sum %v", pipe, len(samples), hop, pipe+hop)
+	// Under serve a message also crosses the router. Percentiles don't add, but
+	// by the union bound P(X+Y > a+b) <= P(X > a) + P(Y > b), so the sum of the
+	// two p97.5s bounds the p95 of the sum, whatever the correlation.
+	t.Logf("p95 pipeline alone: %v over %d messages", quantile(samples, 950), len(samples))
+	pipe, hop := quantile(samples, 975), quantile(routerHops(t, 2000), 975)
+	t.Logf("p97.5: pipeline %v, router round trip %v; bound on the p95 of the sum %v", pipe, hop, pipe+hop)
 	if pipe+hop >= 5*time.Millisecond {
-		t.Fatalf("p95 %v + %v >= 5 ms (NFR-004)", pipe, hop)
+		t.Fatalf("p95 bound %v + %v >= 5 ms (NFR-004)", pipe, hop)
 	}
 }

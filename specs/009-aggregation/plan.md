@@ -33,7 +33,7 @@ flowchart LR
 | `internal/aggregate/listen.go` | New | `subscriptions/listen`: per-server filter split, acknowledgment merge, forwarding rules, cancel, close and re-open (AC-15) |
 | `internal/aggregate/upstream.go` | New | Per-server lifecycle: start, discover with timeout, down/up, restart backoff (AC-16, AC-17) |
 | `internal/aggregate/methods_test.go` | New | The 2026-07-28 method table test (AC-13) |
-| `internal/pipeline/bench_test.go` | Changed | NFR-004 gate with the router hop: pipeline p95 plus router round-trip p95 < 5 ms (AC-19) |
+| `internal/pipeline/bench_test.go` | Changed | NFR-004 gate with the router hop: pipeline p97.5 plus router round-trip p97.5 < 5 ms, a union-bound limit on the p95 of the sum (AC-19) |
 | `lab/suite` | Changed | `serve-enforce` condition, name rewriting, bystander check, `serve` column (AC-18) |
 | `README.md` | Changed | `bulwark serve` section (AC-20) |
 
