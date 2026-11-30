@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
+	"net/url"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -37,8 +40,56 @@ type Server struct {
 	PinRecheckMinAge Duration                     `yaml:"pin_recheck_min_age"`
 	ArgRoles         map[string]map[string]string `yaml:"arg_roles"`
 	Command          []string                     `yaml:"command"` // serve starts it (spec 009)
-	URL              string                       `yaml:"url"`     // a Streamable HTTP upstream (spec 012)
+	URL              string                       `yaml:"url"`     // a Streamable HTTP upstream (spec 012 AC-1)
 	Labels           taint.Labels                 `yaml:"labels"`  // taint labels (spec 010 AC-1)
+
+	// With url only (spec 012 AC-1): a bearer token from one source, and the HTTP limits.
+	TokenEnv                  string   `yaml:"token_env"`
+	TokenFile                 string   `yaml:"token_file"`
+	HTTPConnectTimeout        Duration `yaml:"http_connect_timeout"`         // default 10s
+	HTTPResponseHeaderTimeout Duration `yaml:"http_response_header_timeout"` // default 30s
+	HTTPIdleTimeout           Duration `yaml:"http_idle_timeout"`            // default 60s
+	HTTPRequestTimeout        Duration `yaml:"http_request_timeout"`         // default 300s
+}
+
+// httpTimeouts are a url server's limits, with their defaults.
+func (s *Server) httpTimeouts() map[string]struct {
+	d   *Duration
+	def time.Duration
+} {
+	return map[string]struct {
+		d   *Duration
+		def time.Duration
+	}{
+		"http_connect_timeout": {&s.HTTPConnectTimeout, 10 * time.Second}, "http_response_header_timeout": {&s.HTTPResponseHeaderTimeout, 30 * time.Second},
+		"http_idle_timeout": {&s.HTTPIdleTimeout, 60 * time.Second}, "http_request_timeout": {&s.HTTPRequestTimeout, 300 * time.Second},
+	}
+}
+
+// validURL is spec 012 AC-1's rule: https, or http to a loopback IP literal
+// (127.0.0.0/8 or ::1; a name such as localhost doesn't count), with no user
+// info and no fragment.
+func validURL(raw string) error {
+	u, err := url.Parse(raw)
+	switch {
+	case err != nil:
+		return err
+	case u.Scheme != "https" && u.Scheme != "http":
+		return fmt.Errorf("the scheme must be https (or http to a loopback IP)")
+	case u.Opaque != "" || u.Host == "" || u.Hostname() == "":
+		return fmt.Errorf("it has no host")
+	case u.User != nil:
+		return fmt.Errorf("user info is not allowed")
+	case u.Fragment != "" || strings.Contains(raw, "#"):
+		return fmt.Errorf("a fragment is not allowed")
+	}
+	if u.Scheme == "http" {
+		a, err := netip.ParseAddr(u.Hostname())
+		if err != nil || a.Zone() != "" || !(a.Is4() && a.IsLoopback() || a == netip.IPv6Loopback()) {
+			return fmt.Errorf("http is allowed only to an IP literal in 127.0.0.0/8 or ::1")
+		}
+	}
+	return nil
 }
 
 type Policy struct {
@@ -179,6 +230,13 @@ func (c *Config) applyDefaults() {
 		if s.PinRecheckMaxAge.Duration == 0 && s.PinRecheckMinAge.Duration == 0 {
 			s.PinRecheckMaxAge.Duration, s.PinRecheckMinAge.Duration = 300*time.Second, 30*time.Second
 		}
+		if s.URL != "" {
+			for _, t := range s.httpTimeouts() {
+				if t.d.Duration == 0 {
+					t.d.Duration = t.def
+				}
+			}
+		}
 		c.Servers[id] = s
 	}
 }
@@ -198,6 +256,25 @@ func (c *Config) validate() error {
 		}
 		if s.Command != nil && s.URL != "" {
 			bad("servers.%s has both command and url", id)
+		}
+		if s.URL != "" {
+			if err := validURL(s.URL); err != nil {
+				bad("servers.%s.url: %v", id, err)
+			}
+		}
+		if s.TokenEnv != "" && s.TokenFile != "" {
+			bad("servers.%s: set token_env or token_file, not both", id)
+		}
+		for name, t := range s.httpTimeouts() {
+			if s.URL == "" && t.d.Duration != 0 {
+				bad("servers.%s.%s needs url", id, name)
+			}
+			if t.d.Duration < 0 {
+				bad("servers.%s.%s must not be negative", id, name)
+			}
+		}
+		if s.URL == "" && (s.TokenEnv != "" || s.TokenFile != "") {
+			bad("servers.%s: token_env and token_file need url", id)
 		}
 		for kind, m := range map[string]map[string][]string{"tools": s.Labels.Tools, "prompts": s.Labels.Prompts, "resources": s.Labels.Resources} {
 			for item, labels := range m {
