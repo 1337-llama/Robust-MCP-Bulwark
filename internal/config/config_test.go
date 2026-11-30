@@ -99,7 +99,7 @@ func TestSchemaMatchesLoader(t *testing.T) {
 		top[k] = nil
 	}
 	check("top level", reflect.TypeOf(Config{}), top)
-	for key, typ := range map[string]reflect.Type{"policy": reflect.TypeOf(Policy{}), "analyzers": reflect.TypeOf(Analyzers{}), "secrets": reflect.TypeOf(Secrets{}), "mrtr": reflect.TypeOf(MRTR{}), "limits": reflect.TypeOf(Limits{})} {
+	for key, typ := range map[string]reflect.Type{"policy": reflect.TypeOf(Policy{}), "analyzers": reflect.TypeOf(Analyzers{}), "secrets": reflect.TypeOf(Secrets{}), "mrtr": reflect.TypeOf(MRTR{}), "limits": reflect.TypeOf(Limits{}), "broker": reflect.TypeOf(Broker{})} {
 		check(key, typ, s.Properties[key].Properties)
 	}
 }
@@ -130,6 +130,31 @@ servers:
 	} {
 		if _, err := Parse([]byte(bad)); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// Verifies: FR-043 (spec 011 AC-1: broker.enabled and broker.approval_ttl, defaults and bounds)
+func TestBroker(t *testing.T) {
+	c, err := Parse([]byte("version: 1\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !*c.Broker.Enabled || c.Broker.ApprovalTTL.Duration != 120*time.Second {
+		t.Errorf("defaults %+v", c.Broker)
+	}
+	c, err = Parse([]byte("version: 1\nbroker: {enabled: false, approval_ttl: 10m}\n"))
+	if err != nil || *c.Broker.Enabled || c.Broker.ApprovalTTL.Duration != 10*time.Minute {
+		t.Errorf("explicit %+v %v", c.Broker, err)
+	}
+	for _, ok := range []string{"10s", "600s"} {
+		if _, err := Parse([]byte("version: 1\nbroker: {approval_ttl: " + ok + "}\n")); err != nil {
+			t.Errorf("%s rejected: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"broker: {approval_ttl: 9s}", "broker: {approval_ttl: 0s}", "broker: {approval_ttl: 601s}", "broker: {approval_ttl: -1s}", "broker: {approval_ttl: soon}", "broker: {enabled: maybe}", "broker: {typo: 1}"} {
+		if _, err := Parse([]byte("version: 1\n" + bad + "\n")); err == nil {
+			t.Errorf("%s: accepted", bad)
 		}
 	}
 }

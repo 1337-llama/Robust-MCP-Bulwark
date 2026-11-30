@@ -24,6 +24,7 @@ type Config struct {
 	Secrets   Secrets           `yaml:"secrets"`
 	MRTR      MRTR              `yaml:"mrtr"`
 	Limits    Limits            `yaml:"limits"`
+	Broker    Broker            `yaml:"broker"` // the approval broker (spec 011 AC-1)
 	order     []string          // server IDs in file order (spec 009 AC-5, AC-6)
 }
 
@@ -57,6 +58,11 @@ type Secrets struct {
 
 type MRTR struct {
 	Mode string `yaml:"mode"`
+}
+
+type Broker struct {
+	Enabled     *bool     `yaml:"enabled"`      // default true
+	ApprovalTTL *Duration `yaml:"approval_ttl"` // 10s..10m, default 120s; nil until defaults apply, so an explicit 0s is refused
 }
 
 type Limits struct {
@@ -138,6 +144,12 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Policy.EvalTimeout.Duration == 0 {
 		c.Policy.EvalTimeout.Duration = 50 * time.Millisecond
+	}
+	if c.Broker.Enabled == nil {
+		c.Broker.Enabled = &t
+	}
+	if c.Broker.ApprovalTTL == nil {
+		c.Broker.ApprovalTTL = &Duration{120 * time.Second}
 	}
 	if c.Analyzers.Enabled == nil {
 		all := slices.Clone(AllAnalyzers)
@@ -237,6 +249,9 @@ func (c *Config) validate() error {
 		if d < 0 {
 			bad("%s must not be negative", name)
 		}
+	}
+	if d := c.Broker.ApprovalTTL.Duration; d < 10*time.Second || d > 10*time.Minute {
+		bad("broker.approval_ttl %v must be from 10s to 10m", d)
 	}
 	return errors.Join(errs...)
 }

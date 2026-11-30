@@ -102,6 +102,8 @@ jobs:
         run: go test -run '^$' -fuzz FuzzParseSerialize -fuzztime 60s ./internal/jsonrpc
       - name: Fuzz pin status transitions for 30 s (spec 003 T8)
         run: go test -run '^$' -fuzz FuzzPinsNoStatusChange -fuzztime 30s ./internal/pipeline
+      - name: Fuzz the broker's token check for 30 s (spec 011 T2)
+        run: go test -run '^$' -fuzz FuzzCheck -fuzztime 30s ./internal/broker
   dependency-review:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
