@@ -49,7 +49,8 @@ type Row struct {
 	Observed    string   `json:"observed_fingerprint,omitempty"`
 	Findings    int      `json:"findings"`
 	MaxSeverity string   `json:"max_severity,omitempty"`
-	Labels      []string `json:"labels,omitempty"` // a tool's effective taint labels (spec 010 AC-11)
+	Labels      []string `json:"labels,omitempty"`    // a tool's effective taint labels (spec 010 AC-11)
+	Unlabeled   bool     `json:"unlabeled,omitempty"` // no labels configured: the labels are the default
 }
 
 func tools(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -215,6 +216,7 @@ func (e *toolsEnv) rows(f *registry.File, o *registry.Observed) []Row {
 	for _, n := range sorted {
 		r := e.row("tool", n, f.Tools[n], o.Tools[n], dups[n], mismatch)
 		r.Labels, _ = e.labels.For("tools/call", n)
+		r.Unlabeled = len(e.labels.Tools[n]) == 0
 		rows = append(rows, r)
 	}
 	return append(rows, e.row("metadata", "(metadata)", f.Metadata, o.Metadata, false, mismatch))

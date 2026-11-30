@@ -305,6 +305,9 @@ func TestToolsListLabels(t *testing.T) {
 	for _, r := range listed.Items {
 		if r.Kind == "tool" {
 			got[r.Name] = r.Labels
+			if r.Unlabeled != (r.Name == "b") {
+				t.Errorf("%s: unlabeled = %v", r.Name, r.Unlabeled)
+			}
 		}
 	}
 	if !reflect.DeepEqual(got, map[string][]string{"a": {"private_source"}, "b": {"egress_sink", "untrusted_source"}}) {
