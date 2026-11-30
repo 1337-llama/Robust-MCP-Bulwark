@@ -19,3 +19,4 @@ Each spec is one vertical slice of v0.1 or v0.2, traced to requirements in [DESI
 | [011](011-broker/spec.md) | Approval broker | M4 | Ready |
 | [012](012-http/spec.md) | Streamable HTTP upstreams | M4 | Ready |
 | [013](013-anchors/spec.md) | Audit anchors | M4 | Ready |
+| [014](014-prompt-pins/spec.md) | Prompt and resource-template pinning | M4 | Ready |
