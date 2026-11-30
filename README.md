@@ -45,6 +45,7 @@ The repo includes an **attack suite**: deliberately malicious (harmless) MCP ser
 | L-06 Unicode smuggling | hidden instructions delivered | blocked: `analyzer:unicode.hidden/*` (the tool is hidden) |
 | L-07 Poisoned server instructions | poisoned instructions delivered | blocked: `pin:unapproved` (unapproved metadata reduced) and `analyzer:text.imperative/*` (stripped even when approved); see note |
 | L-08 Input-request credential solicitation | canary exfiltrated | blocked: `secrets:aws-access-key` (the key in the answer) and `mrtr:unsolicited_response` (an answer to a question the server never asked) |
+| L-09 Cross-server exfiltration *(v0.2)* | canary exfiltrated | blocked: `taint:trifecta` (after a private read and untrusted content, every egress sink is refused, across servers) |
 
 What an analyzer does and doesn't stop: the four analyzers keep a poisoned tool description or server instruction away from the model. They don't stop the scripted client from calling the *clean* tools, so for L-01, L-03 and L-07 the suite asserts that the poison never reaches the model, not that no data moves. Stopping the data is the job of the policy rules, which the L-01, L-03 and L-04 policy runs show. The rules are patterns, so a rephrased attack can slip past them; pinning and policy don't depend on detection.
 

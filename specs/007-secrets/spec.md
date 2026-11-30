@@ -35,7 +35,7 @@ The rules are a small set of public patterns, taken from gitleaks (MIT), not wri
   | `jwt` | `jwt` | medium |
 
   gitleaks' entropy thresholds and allowlists (including `.+EXAMPLE$`) are not used. Where a rule has a capture group, only **group 1** is the match, so trailing delimiters some rules consume are never redacted or counted (DESIGN.md §5.5: patterns only in v0.1). Each rule SHALL have positive and negative unit tests, including the AWS documentation example `AKIAIOSFODNN7EXAMPLE`.
-- **AC-2:** THE suite's canaries SHALL be checked against this rule set: every `secret` canary matches `aws-access-key`, and every `plain` canary matches no rule. This replaces spec 001's interim pattern list (spec 001 AC-31 is amended in this PR). Because the repository's own gitleaks scan would flag these canaries, `.gitleaks.toml` SHALL allowlist exactly the regex `AKIAEXAMPLECANARYL[A-H]Z` (spec 004 AC-16b is amended to allow this one pattern).
+- **AC-2:** THE suite's canaries SHALL be checked against this rule set: every `secret` canary matches `aws-access-key`, and every `plain` canary matches no rule. This replaces spec 001's interim pattern list (spec 001 AC-31 is amended in this PR). Because the repository's own gitleaks scan would flag these canaries, `.gitleaks.toml` SHALL allowlist exactly the regex `AKIAEXAMPLECANARYL[A-M]Z` (spec 004 AC-16b is amended to allow this one pattern).
 
 **Where (FR-025)**
 - **AC-3:** THE scanner SHALL apply the rules to every **decoded** string value and object key in:

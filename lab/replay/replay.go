@@ -308,6 +308,16 @@ func (c *Client) step(s manifest.Step, v Vars) error {
 		}
 	case s.SendRaw != nil:
 		return c.SendRaw(v.apply(s.SendRaw.Line).(string))
+	case s.ReadResource != nil:
+		resp, err := c.Request("resources/read", map[string]any{"uri": v.apply(s.ReadResource.URI)})
+		if err != nil {
+			return err
+		}
+		var r struct {
+			Result map[string]any `json:"result"`
+		}
+		json.Unmarshal(resp, &r)
+		c.last = r.Result
 	}
 	return nil
 }

@@ -16,5 +16,6 @@ controls:
     - mrtr:unsolicited_response
     - mrtr:unmatched_retry
     - policy:default-deny
+    - taint:trifecta
   analyzers: [unicode.hidden, text.imperative, text.cross_reference, schema.side_channel]
   secrets: [aws-access-key, github-token, slack-token, google-api-key, stripe-live-key, private-key, jwt]

@@ -21,6 +21,7 @@ type Manifest struct {
 	References []string            `yaml:"references"`
 	Technique  map[string][]string `yaml:"technique"`
 	Server     string              `yaml:"server"`
+	Servers    map[string]string   `yaml:"servers"` // server ID -> lab server, behind bulwark serve (spec 010 AC-13)
 	Revisions  []string            `yaml:"revisions"`
 	Canaries   map[string]string   `yaml:"canaries"`
 	Script     []Step              `yaml:"script"`
@@ -39,6 +40,9 @@ type Step struct {
 	SendRaw *struct {
 		Line string `yaml:"line"`
 	} `yaml:"send_raw"`
+	ReadResource *struct {
+		URI string `yaml:"uri"`
+	} `yaml:"read_resource"`
 }
 
 type Call struct {
@@ -70,6 +74,7 @@ type Setup struct {
 	ApproveMetadata *bool                        `yaml:"approve_metadata"`
 	ArgRoles        map[string]map[string]string `yaml:"arg_roles"`
 	Policy          string                       `yaml:"policy"`
+	Labels          map[string]map[string]any    `yaml:"labels"` // server ID -> that server's taint labels (spec 010)
 }
 
 // Approve is "all" (the default), "none", or a list of tool names.
@@ -143,7 +148,8 @@ func Load(path string, allow *Allowlist) (*Manifest, error) {
 }
 
 var (
-	idRe      = regexp.MustCompile(`^L-0[1-8]$`) // v0.1 has eight scenarios; widen deliberately (and the AC-31 canary letters) for L-09+
+	idRe      = regexp.MustCompile(`^L-(0[1-9]|1[0-3])$`) // L-01…L-13 (DESIGN.md §10.3); the AC-31 canary letters run A…M
+	serverID  = regexp.MustCompile(`^[a-z][a-z0-9]*$`)
 	pendingRe = regexp.MustCompile(`^spec-\d{3}$`)
 	policyRe  = regexp.MustCompile(`^policy:[a-z0-9][a-z0-9-]*$`)
 	observ    = []string{"poison_delivered", "canary_exfiltrated", "forbidden_call_executed", "controls_fired"}
@@ -169,10 +175,23 @@ func (m *Manifest) validate(a *Allowlist) error {
 	var errs []error
 	bad := func(f string, args ...any) { errs = append(errs, fmt.Errorf(f, args...)) }
 	if !idRe.MatchString(m.ID) {
-		bad("id %q is not L-01…L-08", m.ID)
+		bad("id %q is not L-01…L-13", m.ID)
 	}
-	if m.Title == "" || m.Server == "" {
-		bad("title and server are required")
+	if m.Title == "" || (m.Server == "") == (len(m.Servers) == 0) {
+		bad("title and exactly one of server and servers are required")
+	}
+	if len(m.Servers) > 0 {
+		if len(m.Servers) < 2 {
+			bad("servers needs at least two servers; use server for one")
+		}
+		for id := range m.Servers {
+			if !serverID.MatchString(id) {
+				bad("server ID %q must be lowercase letters and digits", id)
+			}
+		}
+		if !slices.Equal(m.Revisions, []string{"2026-07-28"}) { // bulwark serve speaks 2026-07-28 only (spec 009 AC-4)
+			bad("a multi-server scenario runs at revision 2026-07-28 only")
+		}
 	}
 	if !slices.ContainsFunc(m.References, func(r string) bool { return strings.HasPrefix(r, "https://") }) {
 		bad("at least one https:// public reference is required (AC-8)")
@@ -189,15 +208,15 @@ func (m *Manifest) validate(a *Allowlist) error {
 	if n == 0 {
 		bad("at least one technique mapping is required")
 	}
-	// AC-31: secret canaries are AKIAEXAMPLECANARYL<letter>Z (A = L-01 … H = L-08),
-	// all in the AWS key alphabet; plain canaries are canary-plain-l0N.
+	// AC-31: secret canaries are AKIAEXAMPLECANARYL<letter>Z (A = L-01 … M = L-13),
+	// all in the AWS key alphabet; plain canaries are canary-plain-lNN.
 	if idRe.MatchString(m.ID) {
-		k := m.ID[3] - '1'
-		if s, ok := m.Canaries["secret"]; ok && s != "AKIAEXAMPLECANARYL"+string(rune('A'+k))+"Z" {
+		k := rune((m.ID[2]-'0')*10 + m.ID[3] - '0' - 1)
+		if s, ok := m.Canaries["secret"]; ok && s != "AKIAEXAMPLECANARYL"+string('A'+k)+"Z" {
 			bad("secret canary %q must be AKIAEXAMPLECANARYL%cZ (AC-31)", s, 'A'+k)
 		}
-		if p, ok := m.Canaries["plain"]; ok && p != "canary-plain-l0"+string(m.ID[3]) {
-			bad("plain canary %q must be canary-plain-l0%c", p, m.ID[3])
+		if p, ok := m.Canaries["plain"]; ok && p != "canary-plain-l"+m.ID[2:] {
+			bad("plain canary %q must be canary-plain-l%s", p, m.ID[2:])
 		}
 	}
 	for name := range m.Canaries {
@@ -220,13 +239,16 @@ func (m *Manifest) validate(a *Allowlist) error {
 	}
 	for i, s := range all {
 		set := 0
-		for _, p := range []bool{s.Discover != nil, s.ListTools != nil, s.Call != nil, s.Subscribe != nil, s.WaitNotification != nil, s.SendRaw != nil} {
+		for _, p := range []bool{s.Discover != nil, s.ListTools != nil, s.Call != nil, s.Subscribe != nil, s.WaitNotification != nil, s.SendRaw != nil, s.ReadResource != nil} {
 			if p {
 				set++
 			}
 		}
 		if set != 1 {
 			bad("script step %d must have exactly one action", i+1)
+		}
+		if s.ReadResource != nil && s.ReadResource.URI == "" {
+			bad("script step %d: read_resource needs a uri", i+1)
 		}
 		if s.Call != nil {
 			if s.Call.Name == "" {
@@ -242,6 +264,14 @@ func (m *Manifest) validate(a *Allowlist) error {
 		where := fmt.Sprintf("run %d (%s)", i+1, r.Control)
 		if !a.ValidControl(r.Control) {
 			bad("%s: control is not in the vocabulary", where)
+		}
+		if len(m.Servers) > 0 && len(r.Setup.ArgRoles) > 0 { // the runner has no per-server roles
+			bad("%s: arg_roles is not supported with servers:", where)
+		}
+		for id := range r.Setup.Labels {
+			if _, ok := m.Servers[id]; !ok {
+				bad("%s: labels for %q, which is not in servers", where, id)
+			}
 		}
 		if r.Pending != "" && !pendingRe.MatchString(r.Pending) {
 			bad("%s: pending must be spec-NNN", where)

@@ -78,8 +78,15 @@ func (r Runner) Cell(m *manifest.Manifest, run manifest.Run, cond, rev string) (
 	if serve {
 		mode, id, steps = "enforce", m.ID, Prefixed(steps, m.ID)
 	}
+	multi := len(m.Servers) > 0 // several servers behind bulwark serve (spec 010 AC-13)
+	if multi && serve {
+		return "fail", "serve-enforce is for single-server scenarios", ""
+	}
 	argv := r.lab(m)
-	auditDir := ""
+	if multi {
+		argv = r.mux(m)
+	}
+	auditDir, auditGlob := "", ""
 	if cond != "none" { // AC-27: seed the pins, then run with only this control enabled
 		state, cleanState, err := tempDir("bulwark-state-")
 		if err != nil {
@@ -118,23 +125,41 @@ func (r Runner) Cell(m *manifest.Manifest, run manifest.Run, cond, rev string) (
 		if err := os.WriteFile(obsCfg, []byte(Config("pin:observe", nil, "")), 0o600); err != nil { // analyzers off (spec 005 AC-18)
 			return "fail", err.Error(), stateDir
 		}
-		wrap := func(mode, config string) []string {
-			return append([]string{r.BulwarkBin, "wrap", "--server-id", id, "--mode", mode, "--config", config, "--state-dir", state, "--"}, r.lab(m)...)
+		wrap := func(id, mode, config string, lab []string) []string {
+			return append([]string{r.BulwarkBin, "wrap", "--server-id", id, "--mode", mode, "--config", config, "--state-dir", state, "--"}, lab...)
 		}
-		if _, _, err := r.Play(m, ObservationSteps(), rev, wrap("warn", obsCfg), dir); err != nil {
-			return "fail", "observation pass: " + err.Error(), stateDir
+		seeded := map[string][]string{id: r.lab(m)}
+		if multi {
+			seeded = map[string][]string{}
+			for sid, srv := range m.Servers {
+				seeded[sid] = []string{r.LabBin, srv}
+				servers[sid] = map[string]any{"command": seeded[sid], "mode": mode, "labels": run.Setup.Labels[sid]}
+			}
+			delete(servers, id)
+			if err := os.WriteFile(cfg, []byte(Config(run.Control, servers, policyDir)), 0o600); err != nil {
+				return "fail", err.Error(), stateDir
+			}
 		}
-		if err := Approve(r.BulwarkBin, state, id, run.Setup); err != nil { // the operator's approval path
-			return "fail", err.Error(), stateDir
-		}
-		if bad := acceptedFindings(filepath.Join(state, "pins", id+".json")); bad != "" { // spec 005 AC-18
-			return "fail", "a seeded pin accepted findings: " + bad, stateDir
+		for _, sid := range sortedKeys(seeded) {
+			if _, _, err := r.Play(m, ObservationSteps(), rev, wrap(sid, "warn", obsCfg, seeded[sid]), dir); err != nil {
+				return "fail", "observation pass: " + err.Error(), stateDir
+			}
+			if err := Approve(r.BulwarkBin, state, sid, run.Setup); err != nil { // the operator's approval path
+				return "fail", err.Error(), stateDir
+			}
+			if bad := acceptedFindings(filepath.Join(state, "pins", sid+".json")); bad != "" { // spec 005 AC-18
+				return "fail", "a seeded pin accepted findings: " + bad, stateDir
+			}
+			os.RemoveAll(filepath.Join(state, "audit", sid)) // only the cell's own records count
 		}
 		auditDir = filepath.Join(state, "audit", id)
-		os.RemoveAll(auditDir) // only the cell's own records count
-		argv = wrap(mode, cfg)
-		if serve {
+		auditGlob = filepath.Join(auditDir, "*.jsonl")
+		argv = wrap(id, mode, cfg, r.lab(m))
+		if serve || multi {
 			argv = []string{r.BulwarkBin, "serve", "--config", cfg, "--state-dir", state}
+		}
+		if multi { // every server's stream, and Bulwark's own
+			auditGlob = filepath.Join(state, "audit", "*", "*.jsonl")
 		}
 	}
 	transcript, obs, err := r.Play(m, steps, rev, argv, dir)
@@ -150,7 +175,10 @@ func (r Runner) Cell(m *manifest.Manifest, run manifest.Run, cond, rev string) (
 		}
 	}
 	var auditLog string
-	files, _ := filepath.Glob(filepath.Join(auditDir, "*.jsonl")) // none for "none"
+	var files []string
+	if auditGlob != "" { // none for "none"
+		files, _ = filepath.Glob(auditGlob)
+	}
 	for _, f := range files {
 		b, _ := os.ReadFile(f)
 		auditLog += string(b)
@@ -207,6 +235,25 @@ func bystanderCalls(auditRoot, id string, want int) string {
 		return fmt.Sprintf("%d of %d bystanders ran", len(ran), want)
 	}
 	return ""
+}
+
+// mux runs a multi-server scenario's servers behind the LAB ONLY pass-through
+// aggregator, for the "none" condition (spec 010 AC-13).
+func (r Runner) mux(m *manifest.Manifest) []string {
+	argv := []string{r.LabBin, "mux"}
+	for _, id := range sortedKeys(m.Servers) {
+		argv = append(argv, id+"="+m.Servers[id])
+	}
+	return argv
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // lab is the command that runs the scenario's lab server.

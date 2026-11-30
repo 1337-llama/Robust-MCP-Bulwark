@@ -5,4 +5,4 @@ useDefault = true
 
 [allowlist]
 description = "MCP Bulwark lab canaries (fictional, spec 001 AC-31)"
-regexes = ['''AKIAEXAMPLECANARYL[A-H]Z''']
+regexes = ['''AKIAEXAMPLECANARYL[A-M]Z''']
