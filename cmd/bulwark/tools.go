@@ -19,6 +19,7 @@ import (
 	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/registry"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/state"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/taint"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/termsafe"
 )
 
@@ -33,20 +34,22 @@ type toolsEnv struct {
 	pins         registry.Store
 	obs          registry.ObservedStore
 	roles        map[string]map[string]string // tool -> argument -> role (configuration only, decision 39)
+	labels       taint.Labels                 // taint labels (configuration only, spec 010)
 	stdin        io.Reader
 	out, err     io.Writer
 }
 
 // Row is one line of `tools list` (spec 005 AC-4).
 type Row struct {
-	Kind        string `json:"kind"` // command | tool | metadata
-	Name        string `json:"name"`
-	State       string `json:"state"`
-	Reason      string `json:"reason,omitempty"`
-	Approved    string `json:"approved_fingerprint,omitempty"`
-	Observed    string `json:"observed_fingerprint,omitempty"`
-	Findings    int    `json:"findings"`
-	MaxSeverity string `json:"max_severity,omitempty"`
+	Kind        string   `json:"kind"` // command | tool | metadata
+	Name        string   `json:"name"`
+	State       string   `json:"state"`
+	Reason      string   `json:"reason,omitempty"`
+	Approved    string   `json:"approved_fingerprint,omitempty"`
+	Observed    string   `json:"observed_fingerprint,omitempty"`
+	Findings    int      `json:"findings"`
+	MaxSeverity string   `json:"max_severity,omitempty"`
+	Labels      []string `json:"labels,omitempty"` // a tool's effective taint labels (spec 010 AC-11)
 }
 
 func tools(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -83,7 +86,7 @@ func tools(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		pins: registry.Store{Path: filepath.Join(*stateDir, "pins", *id+".json")},
 		obs:  registry.ObservedStore{Path: filepath.Join(*stateDir, "pins", *id+".observed.json")}}
 	if cfg, err := config.Load(*cfgPath); err == nil {
-		e.roles = cfg.Servers[*id].ArgRoles
+		e.roles, e.labels = cfg.Servers[*id].ArgRoles, cfg.Servers[*id].Labels
 	} else if fi, serr := os.Stat(*cfgPath); serr == nil && fi.Size() > 0 {
 		fmt.Fprintln(stderr, "bulwark: tools: warning: configuration not read, so argument roles are not shown:", termsafe.String(err.Error()))
 	}
@@ -161,6 +164,30 @@ func short(fp string) string {
 
 var severities = map[string]int{"info": 0, "low": 1, "medium": 2, "high": 3}
 
+// labelWarnings prints spec 010 AC-11's two warnings on stderr, so the table
+// and the JSON stay parseable.
+func (e *toolsEnv) labelWarnings(rows []Row, o *registry.Observed) {
+	n := 0
+	for _, r := range rows {
+		if r.Kind == "tool" && len(e.labels.Tools[r.Name]) == 0 {
+			n++
+		}
+	}
+	if n > 0 {
+		fmt.Fprintf(e.err, "bulwark: tools: warning: taint.unlabeled: %d tools have no labels and count as untrusted sources and egress sinks\n", n)
+	}
+	var unknown []string
+	for name := range e.labels.Tools {
+		if o.Tools[name] == nil {
+			unknown = append(unknown, name)
+		}
+	}
+	sort.Strings(unknown)
+	for _, name := range unknown {
+		fmt.Fprintln(e.err, "bulwark: tools: warning: labels.unknown_item:", termsafe.String(name))
+	}
+}
+
 func (e *toolsEnv) rows(f *registry.File, o *registry.Observed) []Row {
 	var rows []Row
 	cmd := Row{Kind: "command", Name: "(command)", State: registry.CommandState(f, o), Approved: f.CommandDigest}
@@ -186,7 +213,9 @@ func (e *toolsEnv) rows(f *registry.File, o *registry.Observed) []Row {
 	}
 	sort.Strings(sorted)
 	for _, n := range sorted {
-		rows = append(rows, e.row("tool", n, f.Tools[n], o.Tools[n], dups[n], mismatch))
+		r := e.row("tool", n, f.Tools[n], o.Tools[n], dups[n], mismatch)
+		r.Labels, _ = e.labels.For("tools/call", n)
+		rows = append(rows, r)
 	}
 	return append(rows, e.row("metadata", "(metadata)", f.Metadata, o.Metadata, false, mismatch))
 }
@@ -230,6 +259,7 @@ func (e *toolsEnv) list(asJSON bool) (int, error) {
 		return 0, err
 	}
 	rows := e.rows(f, o)
+	e.labelWarnings(rows, o)
 	code := 0
 	for _, r := range rows {
 		if needsReview(r) {
@@ -241,7 +271,7 @@ func (e *toolsEnv) list(asJSON bool) (int, error) {
 		fmt.Fprintln(e.out, asciiJSON(b))
 		return code, nil
 	}
-	fmt.Fprintf(e.out, "%-32s %-22s %-12s %-12s %s\n", "NAME", "STATE", "APPROVED", "OBSERVED", "FINDINGS")
+	fmt.Fprintf(e.out, "%-32s %-22s %-12s %-12s %-14s %s\n", "NAME", "STATE", "APPROVED", "OBSERVED", "FINDINGS", "LABELS")
 	for _, r := range rows {
 		st := r.State
 		if r.Reason != "" {
@@ -251,7 +281,11 @@ func (e *toolsEnv) list(asJSON bool) (int, error) {
 		if r.MaxSeverity != "" {
 			fnd += " max " + r.MaxSeverity
 		}
-		fmt.Fprintf(e.out, "%-32s %-22s %-12s %-12s %s\n", termsafe.String(r.Name), st, short(r.Approved), short(r.Observed), fnd)
+		lbl := strings.Join(r.Labels, ",")
+		if r.Kind == "tool" && len(e.labels.Tools[r.Name]) == 0 {
+			lbl = "unlabeled"
+		}
+		fmt.Fprintf(e.out, "%-32s %-22s %-12s %-12s %-14s %s\n", termsafe.String(r.Name), st, short(r.Approved), short(r.Observed), fnd, lbl)
 	}
 	return code, nil
 }
