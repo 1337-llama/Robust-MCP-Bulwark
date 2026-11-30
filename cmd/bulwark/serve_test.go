@@ -1,10 +1,13 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/1337-llama/robust-mcp-bulwark/internal/config"
 )
 
 // Verifies: FR-041 (spec 009 AC-1: serve refuses a configuration it can't run)
@@ -60,5 +63,40 @@ func TestServeStartStop(t *testing.T) {
 	}
 	if code, out, _ := bulwark(t, "", "audit", "verify", "--state-dir", state); code != 0 || strings.Count(out, "OK ") != 3 {
 		t.Errorf("verify: %d %q", code, out)
+	}
+}
+
+// Verifies: FR-041 (spec 009 AC-20: the README's serve example is a valid configuration that serve would start)
+func TestReadmeServeExample(t *testing.T) {
+	b, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut(string(b), "<!-- serve-example: tested by cmd/bulwark/serve_test.go -->\n```yaml\n")
+	yaml, rest, ok2 := strings.Cut(rest, "```")
+	_, rest, ok3 := strings.Cut(rest, "```json\n")
+	client, _, ok4 := strings.Cut(rest, "```")
+	if !ok || !ok2 || !ok3 || !ok4 {
+		t.Fatal("README serve example not found")
+	}
+	cfg, err := config.Parse([]byte(yaml))
+	if err != nil {
+		t.Fatalf("README config: %v", err)
+	}
+	ids := cfg.Order()
+	if len(ids) != 2 {
+		t.Fatalf("servers %v", ids)
+	}
+	for _, id := range ids {
+		if !serveID(id) || len(cfg.Servers[id].Command) == 0 || cfg.Servers[id].URL != "" {
+			t.Errorf("server %s would not start under serve", id)
+		}
+	}
+	var c struct {
+		Command string
+		Args    []string
+	}
+	if err := json.Unmarshal([]byte(client), &c); err != nil || c.Command != "bulwark" || len(c.Args) == 0 || c.Args[0] != "serve" {
+		t.Errorf("client config %q: %v", client, err)
 	}
 }

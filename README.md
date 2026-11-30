@@ -163,6 +163,32 @@ bulwark tools approve --server-id fs read_file --fingerprint sha256:<from the di
 
 The diff shows exactly what changed since the last approval, with analyzer findings, and ends with the approve command for what it showed. An approval covers only that fingerprint: if the server changes the tool again, the approval is refused. A running gateway picks it up within about a second. Every server-supplied string is printed with control and hidden characters escaped.
 
+### Several servers behind one gateway: `bulwark serve`
+
+`serve` runs every server in a configuration file behind one MCP endpoint. Each server gets exactly what `wrap` would give it: its own pins, mode, policy, audit stream and limits.
+
+<!-- serve-example: tested by cmd/bulwark/serve_test.go -->
+```yaml
+# ~/.config/bulwark/config.yaml
+version: 1
+servers:
+  fs:
+    command: [npx, -y, "@modelcontextprotocol/server-filesystem@<exact-version>", /workspace]
+    mode: enforce
+    arg_roles: {read_file: {path: fs_path}}
+  notes:
+    command: [notes-server, --db, /workspace/notes.db]
+```
+
+```json
+{"command": "bulwark", "args": ["serve"]}
+```
+
+- **Names.** Tools and prompts are listed as `<server-id>__<name>` (for example `fs__read_file`), and a call is routed by that prefix. Server IDs use `A-Z a-z 0-9 . _ -`, must not contain `__`, and must not start or end with `_`. Resource URIs are not renamed. A read goes to the one server that lists the URI or has a matching template. A URI that two servers claim is refused rather than guessed, so one server can't capture another's reads.
+- **Revision.** `serve` speaks MCP revision 2026-07-28 only. A 2025-11-25 client is refused with `-32022`; use `wrap` for those clients.
+- **Failures stay local.** A server that crashes is marked down: its tools leave the listings, and the others keep working. It is restarted after 1 s, 2 s and 4 s, at most `limits.restart_limit` times (default 3). Routing decisions go to their own audit stream, `audit/_gateway/`.
+- **Remote servers** (`url:`) are not supported yet and are refused at start.
+
 ## Limitations
 - **Secret detection is patterns for seven well-known formats** (gitleaks' rules). Each string is scanned on its own, so a secret split across two strings or two messages is missed, and so are formats not on the list.
 - **The `tools` CLI is not a human gate.** `tools approve --fingerprint` works for any process running as you. Don't let the agent run `bulwark tools` or reach Bulwark's state directory: give the agent's shell tools a separate user or a container.
