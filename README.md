@@ -165,7 +165,7 @@ The diff shows exactly what changed since the last approval, with analyzer findi
 
 ### Several servers behind one gateway: `bulwark serve`
 
-`serve` runs every server in a configuration file behind one MCP endpoint. Each server gets exactly what `wrap` would give it: its own pins, mode, policy, audit stream and limits.
+`serve` runs every server in a configuration file behind one MCP endpoint. Each server gets exactly what `wrap` would give it: its own pins, mode, `arg_roles` and audit stream. The policy, analyzer, secrets and `limits` settings in the file apply to every server.
 
 <!-- serve-example: tested by cmd/bulwark/serve_test.go -->
 ```yaml
@@ -184,7 +184,7 @@ servers:
 {"command": "bulwark", "args": ["serve"]}
 ```
 
-- **Names.** Tools and prompts are listed as `<server-id>__<name>` (for example `fs__read_file`), and a call is routed by that prefix. Server IDs use `A-Z a-z 0-9 . _ -`, must not contain `__`, and must not start or end with `_`. Resource URIs are not renamed. A read goes to the one server that lists the URI or has a matching template. A URI that two servers claim is refused rather than guessed, so one server can't capture another's reads.
+- **Names.** Tools and prompts are listed as `<server-id>__<name>` (for example `fs__read_file`), and a call is routed by that prefix. Server IDs use `A-Z a-z 0-9 . _ -`, must not contain `__`, must not start or end with `_`, and can't be `.`, `..` or end in `.observed`. Resource URIs are not renamed. A read goes to the one server that lists the URI or has a matching template. A URI that two servers claim is refused rather than guessed, so one server can't capture another's reads.
 - **Revision.** `serve` speaks MCP revision 2026-07-28 only. A 2025-11-25 client is refused with `-32022`; use `wrap` for those clients.
 - **Failures stay local.** A server that crashes is marked down: its tools leave the listings, and the others keep working. It is restarted after 1 s, 2 s and 4 s, at most `limits.restart_limit` times (default 3). Routing decisions go to their own audit stream, `audit/_gateway/`.
 - **Remote servers** (`url:`) are not supported yet and are refused at start.
