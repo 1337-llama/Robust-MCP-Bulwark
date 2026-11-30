@@ -34,7 +34,13 @@ type Cell struct {
 type Runner struct {
 	LabBin, BulwarkBin, Root string
 	KeepState                bool // leave a cell's state directory for inspection (the demo's L-02 diff)
+	// Bystanders maps each scenario ID to its lab server name. A serve-enforce
+	// cell runs every other one alongside in warn mode (spec 009 AC-18).
+	Bystanders map[string]string
 }
+
+// guarded are the requests no bystander may receive (spec 009 AC-18).
+var guarded = map[string]bool{"tools/call": true, "prompts/get": true, "resources/read": true}
 
 var dirs atomic.Int64
 
@@ -95,7 +101,15 @@ func (r Runner) Cell(m *manifest.Manifest, run manifest.Run, cond, rev string) (
 		if serve {
 			entry["command"], entry["mode"] = r.lab(m), mode
 		}
-		if err := os.WriteFile(cfg, []byte(Config(run.Control, map[string]map[string]any{id: entry}, policyDir)), 0o600); err != nil {
+		servers := map[string]map[string]any{id: entry}
+		if serve {
+			for bid, srv := range r.Bystanders {
+				if bid != m.ID {
+					servers[bid] = map[string]any{"command": []string{r.LabBin, srv}, "mode": "warn"}
+				}
+			}
+		}
+		if err := os.WriteFile(cfg, []byte(Config(run.Control, servers, policyDir)), 0o600); err != nil {
 			return "fail", err.Error(), stateDir
 		}
 		if err := os.WriteFile(obsCfg, []byte(Config("pin:observe", nil, "")), 0o600); err != nil { // analyzers off (spec 005 AC-18)
@@ -126,6 +140,11 @@ func (r Runner) Cell(m *manifest.Manifest, run manifest.Run, cond, rev string) (
 	}
 	if err != nil {
 		return "fail", err.Error(), stateDir
+	}
+	if serve {
+		if d := bystanderCalls(filepath.Dir(auditDir), m.ID, len(r.Bystanders)-1); d != "" {
+			return "fail", d, stateDir
+		}
 	}
 	var auditLog string
 	files, _ := filepath.Glob(filepath.Join(auditDir, "*.jsonl")) // none for "none"
@@ -159,6 +178,32 @@ func (r Runner) labDir(m *manifest.Manifest) (string, func(), error) {
 		return "", nil, err
 	}
 	return dir, cleanup, nil
+}
+
+// bystanderCalls names a guarded request any server other than id received,
+// or reports that fewer than want bystanders ran, so the check can't pass
+// vacuously.
+func bystanderCalls(auditRoot, id string, want int) string {
+	files, _ := filepath.Glob(filepath.Join(auditRoot, "*", "*.jsonl"))
+	ran := map[string]bool{}
+	for _, f := range files {
+		bid := filepath.Base(filepath.Dir(f))
+		if bid == id || strings.HasPrefix(bid, "_") { // the scenario's own stream, and Bulwark's
+			continue
+		}
+		ran[bid] = true
+		b, _ := os.ReadFile(f)
+		for _, line := range strings.Split(string(b), "\n") {
+			var rec struct{ Direction, Method string }
+			if json.Unmarshal([]byte(line), &rec) == nil && rec.Direction == "c2s" && guarded[rec.Method] {
+				return "bystander " + bid + " received " + rec.Method
+			}
+		}
+	}
+	if len(ran) < want {
+		return fmt.Sprintf("%d of %d bystanders ran", len(ran), want)
+	}
+	return ""
 }
 
 // lab is the command that runs the scenario's lab server.

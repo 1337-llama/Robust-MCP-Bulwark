@@ -33,6 +33,19 @@ func TestMain(m *testing.M) {
 			panic(string(out))
 		}
 	}
+	allow, err := manifest.LoadAllowlist("../scenarios/allowlist.yaml")
+	if err != nil {
+		panic(err)
+	}
+	files, _ := filepath.Glob("../scenarios/L-*.yaml")
+	runner.Bystanders = map[string]string{}
+	for _, f := range files {
+		mf, err := manifest.Load(f, allow)
+		if err != nil {
+			panic(err)
+		}
+		runner.Bystanders[mf.ID] = mf.Server
+	}
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
@@ -59,7 +72,11 @@ func TestSuite(t *testing.T) {
 		}
 		for _, run := range m.Runs {
 			for _, rev := range m.Revisions {
-				for _, cond := range []string{"none", "warn", "enforce"} {
+				conds := []string{"none", "warn", "enforce"}
+				if rev == "2026-07-28" { // serve speaks 2026-07-28 only (spec 009 AC-4)
+					conds = append(conds, "serve-enforce")
+				}
+				for _, cond := range conds {
 					c := Cell{Scenario: m.ID, Control: run.Control, Condition: cond, Revision: rev}
 					t.Run(m.ID+"/"+run.Control+"/"+cond+"/"+rev, func(t *testing.T) {
 						c.Status, c.Detail, _ = runner.Cell(m, run, cond, rev)

@@ -45,11 +45,15 @@ func render(w io.Writer, cells []cell) {
 	sort.Slice(keys, func(i, j int) bool {
 		return keys[i].s+keys[i].c+keys[i].r < keys[j].s+keys[j].c+keys[j].r
 	})
-	fmt.Fprintln(w, "| Scenario | Control | Revision | Without Bulwark | warn | enforce |")
-	fmt.Fprintln(w, "|---|---|---|---|---|---|")
+	fmt.Fprintln(w, "| Scenario | Control | Revision | Without Bulwark | warn | enforce | serve |")
+	fmt.Fprintln(w, "|---|---|---|---|---|---|---|")
 	for _, k := range keys {
 		r := rows[k]
-		fmt.Fprintf(w, "| %s | `%s` | %s | %s | %s | %s |\n", k.s, k.c, k.r, r["none"], r["warn"], r["enforce"])
+		serve := r["serve-enforce"]
+		if serve == "" {
+			serve = "—" // serve speaks 2026-07-28 only
+		}
+		fmt.Fprintf(w, "| %s | `%s` | %s | %s | %s | %s | %s |\n", k.s, k.c, k.r, r["none"], r["warn"], r["enforce"], serve)
 	}
 }
 

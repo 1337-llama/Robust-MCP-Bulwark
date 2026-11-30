@@ -2,6 +2,8 @@
 package suite
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/1337-llama/robust-mcp-bulwark/internal/config"
@@ -40,5 +42,27 @@ func TestConfigArgRoles(t *testing.T) {
 	}
 	if c.Servers["lab"].ArgRoles["read_note"]["path"] != "fs_path" || len(c.Policy.Dirs) != 1 || c.Policy.Dirs[0] != "/tmp/p" {
 		t.Fatalf("roles %+v", c.Servers)
+	}
+}
+
+// Verifies: FR-041 (spec 009 AC-18: the bystander check catches a guarded request and a bystander that never ran)
+func TestBystanderCalls(t *testing.T) {
+	root := t.TempDir()
+	write := func(id, line string) {
+		os.MkdirAll(filepath.Join(root, id), 0o700)
+		os.WriteFile(filepath.Join(root, id, "a.jsonl"), []byte(line+"\n"), 0o600)
+	}
+	write("L-01", `{"direction":"c2s","method":"tools/call"}`) // the scenario's own server
+	write("_gateway", `{"direction":"c2s","method":"tools/call"}`)
+	write("L-02", `{"direction":"c2s","method":"tools/list"}`)
+	if d := bystanderCalls(root, "L-01", 1); d != "" {
+		t.Errorf("clean run: %s", d)
+	}
+	if d := bystanderCalls(root, "L-01", 2); d != "1 of 2 bystanders ran" {
+		t.Errorf("missing bystander: %q", d)
+	}
+	write("L-03", `{"direction":"c2s","method":"resources/read"}`)
+	if d := bystanderCalls(root, "L-01", 2); d != "bystander L-03 received resources/read" {
+		t.Errorf("guarded request: %q", d)
 	}
 }
