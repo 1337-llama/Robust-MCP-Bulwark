@@ -8,7 +8,7 @@ The broker is a small package, `internal/broker`, that mints and checks tokens, 
 - **`Taint`** (spec 010, last) runs as usual, so a call that taint would block never reaches a prompt (AC-3).
 - **`BrokerPrompt`** goes **after `Taint`**. If `Session.Ask` is set, it blocks the call with the `input_required` reply as its response (AC-4). The proxy already sends a block's reply in place of forwarding.
 
-Upstream `input_required` after an approval (AC-13): when `BrokerRetry` accepts a token, the broker remembers `(server, tool, args, policies, exp)` under the upstream request it forwards. When `MRTR` matches a later client retry to that upstream result, `Policy` finds the coverage through the MRTR entry and allows the `ask` only if the retry's argument digest is unchanged.
+Upstream `input_required` after an approval (AC-13): when `BrokerRetry` accepts a token, the broker remembers `(server, tool, args, policies, exp)` under the upstream request it forwards. If that request's response is an `input_required`, the coverage is re-keyed to that result's MRTR entry. When `MRTR` matches a client retry to the entry, `Policy` takes the coverage out of the map (single use), and allows the `ask` only if the retry's argument digest is unchanged; the forwarded retry carries the coverage forward once more if the upstream asks again. A second retry matched to the same entry finds no coverage and gets `ask` again.
 
 ```mermaid
 sequenceDiagram
@@ -82,7 +82,7 @@ broker:
 | AC-7, AC-9, AC-10 | unit (each failure, constant-time compare, nonce expiry, a fresh key per `Broker`) and a fuzz target for `Check` | `internal/broker` |
 | AC-8, AC-12 | integration (MRTR never sees a `bwk1.` retry; the upstream gets the original call) | `internal/pipeline/broker_test.go` |
 | AC-11 | integration (a deny, another ask, a pin change after the prompt still block) | `internal/pipeline/broker_test.go` |
-| AC-13 | integration (upstream `input_required` after approval, same and changed arguments) | `internal/pipeline/broker_test.go` |
+| AC-13 | integration (upstream `input_required` after approval: same and changed arguments, a replayed follow-up retry, two upstream rounds) | `internal/pipeline/broker_test.go` |
 | AC-14, AC-15, AC-16 | e2e suite cells | `lab/suite` |
 | AC-17 | benchmark gate | `internal/pipeline/bench_test.go` |
 | AC-18 | README check | `cmd/bulwark` |
