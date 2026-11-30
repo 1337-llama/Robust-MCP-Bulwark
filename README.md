@@ -218,6 +218,36 @@ servers:
 - **Labels:** `private_source` (returns your data), `untrusted_source` (returns content others control) and `egress_sink` (can send data out). Tools and prompts are labeled by name; resources by URI pattern, where `*` matches one path segment and a final `**` matches the rest. An item with no labels counts as `untrusted_source` and `egress_sink`, so it can be neither the way in nor the way out without the check seeing it. A resource URI that none of its server's patterns match is not private: Bulwark records `taint.unmatched_uri` and prints one warning per URI, so write patterns that cover all your private resources. `bulwark tools list` shows each tool's labels and warns about unlabeled ones.
 - **Policy:** the policy input gains `session.taint` and `tool.labels`, so a Rego rule can be stricter than the built-in check (see `examples/policies`).
 
+### Asking you first: the approval broker *(v0.2, unreleased)*
+
+A policy rule can say `ask` instead of `deny`. In v0.1 an `ask` was refused. Now Bulwark asks you instead. It answers the agent's call with an MCP input request (a form-mode elicitation, MCP revision 2026-07-28). Your client shows this message with an "Approve this call" checkbox:
+
+```text
+MCP Bulwark: a policy asks you to approve this call.
+Server: mail
+Tool: send
+Policies: mail-approval
+Arguments:
+  body: (the first 256 bytes of the body)…(3904 more bytes)
+  cc: x@attacker.example
+  to: team@example.com
+Approve only if every argument is what you expect. The approval covers this one call with these exact arguments.
+```
+
+Every argument key is listed, and each value is cut to 256 bytes on its own, so a long `body` can't push a `cc` out of view. If you tick the box and accept, the client retries the call. Bulwark checks its signed approval and forwards the call once, through every other check again. Anything else is refused with a `broker:*` control: declining (`broker:declined`), a made-up or edited approval (`broker:invalid_state`), one past its time limit (`broker:expired`), one used before (`broker:replay`), or a retry whose arguments differ from the ones you saw (`broker:args_changed`). If the server then asks its own follow-up question, the first answer to that question is covered by your approval; any other retry is asked again. The L-11 scenario in the suite runs each of these attacks.
+
+<!-- broker-example: tested by cmd/bulwark/broker_test.go -->
+```yaml
+version: 1
+broker:
+  enabled: true        # false: an ask is refused, as in v0.1
+  approval_ttl: 120s   # how long you have to answer, 10s to 10m
+```
+
+- **It needs a 2026-07-28 client with form elicitation.** Bulwark prompts only on a server in `enforce` mode, and only when the call says the client supports `elicitation` (form mode). Otherwise an `ask` is refused as in v0.1, and in `warn` mode the call goes through and `policy:<id>` is recorded. A prompt over 4 KiB is refused (`broker:approval_too_large`).
+- **One approval covers one call with those exact arguments.** The approval is signed with a key that exists only in memory, so restarting Bulwark cancels any approval still waiting. A call the taint check blocks is never put to you.
+- **A client that auto-accepts elicitations approves every `ask` (AR-12).** Bulwark can sign the round trip, but it can't see whether a person answered it. Use a client that shows elicitations to you, and keep high-risk tools at `deny`.
+
 
 ## Limitations
 - **Secret detection is patterns for seven well-known formats** (gitleaks' rules). Each string is scanned on its own, so a secret split across two strings or two messages is missed, and so are formats not on the list.
