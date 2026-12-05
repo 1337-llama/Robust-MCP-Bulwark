@@ -22,6 +22,30 @@ type Observed struct {
 	Tools         map[string]*ObservedItem `json:"tools"`
 	Duplicates    []string                 `json:"duplicates"`
 	LimitExceeded bool                     `json:"limit_exceeded"`
+	// The other pinned kinds (spec 014 AC-2), keyed by KindPrompt and
+	// KindResourceTemplate. Tools keep their v0.1 fields above.
+	Kinds map[string]*ObservedKind `json:"kinds,omitempty"`
+}
+
+// Pinned kinds besides tools (spec 014); the names are detail.kind values.
+const (
+	KindPrompt           = "prompt"
+	KindResourceTemplate = "resource_template"
+)
+
+// ObservedKind is the latest listing of one kind, with the tool limits.
+type ObservedKind struct {
+	Items         map[string]*ObservedItem `json:"items"`
+	Duplicates    []string                 `json:"duplicates"`
+	LimitExceeded bool                     `json:"limit_exceeded"`
+}
+
+// Kind returns the latest listing of a kind, empty if none was recorded.
+func (o *Observed) Kind(kind string) *ObservedKind {
+	if k := o.Kinds[kind]; k != nil {
+		return k
+	}
+	return &ObservedKind{Items: map[string]*ObservedItem{}, Duplicates: []string{}}
 }
 
 // Command identifies what was launched (spec 003 AC-4).
@@ -113,28 +137,41 @@ type Listing struct {
 // ReplaceTools replaces the tool set with a complete listing, keeping
 // first_seen for names that persist, and bounding what is recorded (AC-1, AC-3).
 func (o *Observed) ReplaceTools(l Listing, now time.Time) {
-	tools, size := map[string]*ObservedItem{}, 0
-	o.LimitExceeded = false
+	o.Tools, o.Duplicates, o.LimitExceeded = replace(o.Tools, l, now)
+}
+
+// ReplaceKind does what ReplaceTools does for another kind (spec 014 AC-2).
+func (o *Observed) ReplaceKind(kind string, l Listing, now time.Time) {
+	if o.Kinds == nil {
+		o.Kinds = map[string]*ObservedKind{}
+	}
+	k := &ObservedKind{}
+	k.Items, k.Duplicates, k.LimitExceeded = replace(o.Kind(kind).Items, l, now)
+	o.Kinds[kind] = k
+}
+
+func replace(old map[string]*ObservedItem, l Listing, now time.Time) (map[string]*ObservedItem, []string, bool) {
+	items, size, exceeded := map[string]*ObservedItem{}, 0, false
 	for _, name := range l.Names {
 		it := l.Items[name]
-		if it == nil || tools[name] != nil {
+		if it == nil || items[name] != nil {
 			continue
 		}
-		if size += len(it.Snapshot); len(tools) == MaxObservedTools || size > MaxObservedBytes {
-			o.LimitExceeded = true // unrecorded tools stay unapproved; the next listing replaces the set
+		if size += len(it.Snapshot); len(items) == MaxObservedTools || size > MaxObservedBytes {
+			exceeded = true // unrecorded items stay unapproved; the next listing replaces the set
 			break
 		}
 		cp := *it
 		cp.FirstSeen = now.UTC().Format(time.RFC3339)
-		if old := o.Tools[name]; old != nil && old.FirstSeen != "" {
-			cp.FirstSeen = old.FirstSeen
+		if o := old[name]; o != nil && o.FirstSeen != "" {
+			cp.FirstSeen = o.FirstSeen
 		}
-		tools[name] = &cp
+		items[name] = &cp
 	}
-	o.Tools = tools
-	o.Duplicates = []string{}
+	dups := []string{}
 	for n := range l.Duplicate {
-		o.Duplicates = append(o.Duplicates, n)
+		dups = append(dups, n)
 	}
-	sort.Strings(o.Duplicates)
+	sort.Strings(dups)
+	return items, dups, exceeded
 }
