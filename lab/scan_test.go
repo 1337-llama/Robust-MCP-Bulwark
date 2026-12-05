@@ -45,6 +45,9 @@ func scan(path string, src []byte) []string {
 		if p == "os/exec" && strings.HasPrefix(path, "suite/") { // the runner starts lab servers and bulwark; no lab server may
 			continue
 		}
+		if (p == "net" || p == "net/http") && filepath.ToSlash(path) == "labkit/http.go" { // spec 012 AC-17: the loopback HTTP server only
+			continue
+		}
 		if banned[p] != "" {
 			out = append(out, path+" imports "+p+" ("+banned[p]+")")
 		}
@@ -87,6 +90,7 @@ func TestLabSourceScan(t *testing.T) {
 	}
 }
 
+// Verifies: FR-002 (the scan catches what it must; spec 012 AC-17: net and net/http only in labkit/http.go)
 func TestScanCatches(t *testing.T) {
 	bad := "// LAB ONLY\npackage x\n\nimport (\n\tclock \"time\"\n\t_ \"net\"\n)\n\nvar _ = clock.Since\n"
 	got := strings.Join(scan("x.go", []byte(bad)), "\n")
@@ -100,5 +104,12 @@ func TestScanCatches(t *testing.T) {
 	}
 	if got := scan("z.go", []byte("package x\n")); len(got) != 1 {
 		t.Errorf("missing banner not caught: %v", got)
+	}
+	web := "// LAB ONLY\npackage x\n\nimport (\n\t_ \"net\"\n\t_ \"net/http\"\n\t_ \"net/rpc\"\n)\n"
+	if got := strings.Join(scan("labkit/http.go", []byte(web)), "\n"); strings.Contains(got, "imports net ") || strings.Contains(got, "net/http") || !strings.Contains(got, "net/rpc") {
+		t.Errorf("labkit/http.go may import net and net/http only: %q", got) // spec 012 AC-17
+	}
+	if got := strings.Join(scan("labkit/other.go", []byte(web)), "\n"); !strings.Contains(got, "net/http") {
+		t.Errorf("another labkit file imports net/http: %q", got)
 	}
 }

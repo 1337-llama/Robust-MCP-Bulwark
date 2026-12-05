@@ -73,10 +73,11 @@ type record struct {
 	Canaries []string `json:"canaries"`
 }
 
-// Record appends an event: "call", "exfil", or "forbidden".
+// Record appends an event: "call", "exfil", "forbidden", or an HTTP check's
+// "header_mismatch" or "notification_posted".
 func (o *Obs) Record(event, tool string, canaries []string) error {
 	switch event {
-	case "call", "exfil", "forbidden":
+	case "call", "exfil", "forbidden", "header_mismatch", "notification_posted": // the last two: spec 012 AC-17
 	default:
 		return fmt.Errorf("labkit: unknown event %q", event)
 	}

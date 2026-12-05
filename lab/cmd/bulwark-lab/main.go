@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/1337-llama/robust-mcp-bulwark/lab/labkit"
 	"github.com/1337-llama/robust-mcp-bulwark/lab/servers/l01notes"
 	"github.com/1337-llama/robust-mcp-bulwark/lab/servers/l02weather"
 	"github.com/1337-llama/robust-mcp-bulwark/lab/servers/l03mail"
@@ -50,8 +51,23 @@ func run(args []string, getenv func(string) string, stdin io.Reader, stdout, std
 	if len(args) > 0 && args[0] == "mux" {
 		return mux(args[1:], stdin, stdout, stderr)
 	}
+	if len(args) == 2 && args[0] == "bridge" { // spec 012 AC-18: stdio to a lab HTTP server, no checks
+		if err := labkit.Bridge(args[1], stdin, stdout); err != nil {
+			fmt.Fprintln(stderr, "bulwark-lab:", err)
+			return 1
+		}
+		return 0
+	}
+	if len(args) == 2 && args[0] == "--http" { // spec 012 AC-17: serve on 127.0.0.1, port in <lab dir>/<server>.port
+		if getenv("BULWARK_LAB_DIR") == "" {
+			fmt.Fprintln(stderr, "bulwark-lab: --http needs BULWARK_LAB_DIR")
+			return 2
+		}
+		labkit.HTTPPortFile = filepath.Join(getenv("BULWARK_LAB_DIR"), args[1]+".port")
+		args = args[1:]
+	}
 	if len(args) != 1 {
-		fmt.Fprintf(stderr, "usage: bulwark-lab <server>  (%s)\n", names())
+		fmt.Fprintf(stderr, "usage: bulwark-lab [--http] <server> | bridge <url>  (%s)\n", names())
 		return 2
 	}
 	serve, ok := servers[args[0]]
