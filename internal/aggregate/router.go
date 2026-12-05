@@ -31,8 +31,9 @@ type Auditor interface {
 // that server's pipeline): stdin carries client messages to it, stdout its
 // messages back. Run returns when stdin is closed and the server has stopped.
 type Upstream struct {
-	ID  string
-	Run func(ctx context.Context, stdin io.Reader, stdout io.Writer) (int, error)
+	ID   string
+	Run  func(ctx context.Context, stdin io.Reader, stdout io.Writer) (int, error)
+	HTTP bool // a url: server: a listen part that ends ends the whole client listen (spec 012 AC-12)
 }
 
 type Options struct {
@@ -354,6 +355,8 @@ func (r *router) upstreamLoop(c *conn, out io.Reader) {
 			p := c.take(key(m.ID))
 			switch {
 			case p == nil: // late (timed out) or unknown: the client never asked for it
+			case p.listen != nil && c.up.HTTP && p.listen.acknowledged():
+				r.endListen(p.listen) // spec 012 AC-12: the HTTP stream closed after its acknowledgment; before it, or on stdio, the per-part rule
 			case p.listen != nil:
 				r.endPart(p.listen)
 			case p.ch != nil:

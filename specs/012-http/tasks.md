@@ -11,4 +11,4 @@ Each task takes under about an hour, is written test-first, and can be verified 
 - [x] **T7:** CI: loopback up in the namespace, the trace with process events, and `meta trace`'s per-program socket rule. (AC-21)
 - [x] **T8:** `transport: http` in the manifest and runner; `L-10.yaml` with two runs; L-10 in `serve-enforce`. (AC-18)
 - [x] **T9:** The logged HTTP round-trip figure; README section. (AC-19, AC-20)
-- [ ] **T10:** Demonstrate every acceptance criterion; set status to `Done`.
+- [x] **T10:** Demonstrate every acceptance criterion; set status to `Done`.
