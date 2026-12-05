@@ -36,7 +36,7 @@ func TestRevisionInterceptor(t *testing.T) {
 func TestRateLimit(t *testing.T) {
 	now := time.Unix(1000, 0)
 	stale := 0
-	r := &RateLimit{PerSecond: 2, Now: func() time.Time { return now }, OnListChanged: func() { stale++ }}
+	r := &RateLimit{PerSecond: 2, Now: func() time.Time { return now }, OnListChanged: func(string) { stale++ }}
 	note := parse(t, `{"jsonrpc":"2.0","method":"notifications/progress"}`)
 	lc := parse(t, `{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}`)
 	var fwd int

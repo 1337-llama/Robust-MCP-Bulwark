@@ -44,7 +44,7 @@ func (r Revision) Handle(_ context.Context, m *jsonrpc.Message, _ Direction, s *
 type RateLimit struct {
 	PerSecond     int
 	Now           func() time.Time
-	OnListChanged func()
+	OnListChanged func(method string) // any notifications/{tools,prompts,resources}/list_changed
 
 	mu          sync.Mutex
 	window      time.Time
@@ -53,6 +53,8 @@ type RateLimit struct {
 	lastListFwd time.Time
 }
 
+var listChanged = map[string]bool{"notifications/tools/list_changed": true, "notifications/prompts/list_changed": true, "notifications/resources/list_changed": true}
+
 func (*RateLimit) Name() string { return "ratelimit" }
 
 func (*RateLimit) Match(m *jsonrpc.Message, d Direction, _ *Session) bool {
@@ -60,8 +62,8 @@ func (*RateLimit) Match(m *jsonrpc.Message, d Direction, _ *Session) bool {
 }
 
 func (r *RateLimit) Handle(_ context.Context, m *jsonrpc.Message, _ Direction, _ *Session) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
-	if m.Method == "notifications/tools/list_changed" && r.OnListChanged != nil {
-		r.OnListChanged() // outside the lock, so a re-entrant callback can't deadlock
+	if listChanged[m.Method] && r.OnListChanged != nil {
+		r.OnListChanged(m.Method) // outside the lock, so a re-entrant callback can't deadlock
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
