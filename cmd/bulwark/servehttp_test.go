@@ -87,7 +87,7 @@ const meta26 = `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",
 func TestServeHTTP(t *testing.T) {
 	srv := mcpHTTP(t, `["2026-07-28"]`)
 	defer srv.Close()
-	t.Setenv("BULWARK_TEST_TOKEN", "canary-token-t5")
+	t.Setenv("BULWARK_TEST_TOKEN", "canary-token-t5-http")
 	dir := t.TempDir()
 	state, cfg := filepath.Join(dir, "state"), filepath.Join(dir, "c.yaml")
 	os.WriteFile(cfg, []byte("version: 1\nservers:\n  web: {url: \""+srv.URL+"/mcp\", token_env: BULWARK_TEST_TOKEN}\n"), 0o600)
@@ -107,7 +107,7 @@ func TestServeHTTP(t *testing.T) {
 		b, _ := os.ReadFile(f)
 		all += string(b)
 	}
-	if strings.Contains(all, "canary-token-t5") {
+	if strings.Contains(all, "canary-token-t5-http") {
 		t.Errorf("the token leaked: %s", all)
 	}
 	web, _ := filepath.Glob(filepath.Join(state, "audit", "web", "*.jsonl"))

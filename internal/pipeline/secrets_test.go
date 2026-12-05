@@ -114,4 +114,11 @@ func TestSecretsToken(t *testing.T) {
 			t.Errorf("excerpt %q", f.Excerpt)
 		}
 	}
+	a := &Secrets{Results: "audit", Token: "canary-token-l10"} // the token is masked even under audit; other secrets are not
+	res = `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo canary-token-l10 ` + key + `"}],"structuredContent":{"canary-token-l10":1}}}`
+	r = sec(t, a, "enforce", "tools/call", res, ServerToClient)
+	out = string(jsonrpc.Serialize(r.Msg.Root))
+	if r.Verdict != Modify || strings.Contains(out, "canary-token") || !strings.Contains(out, key) {
+		t.Fatalf("audit: %v %s", r.Verdict, out)
+	}
 }

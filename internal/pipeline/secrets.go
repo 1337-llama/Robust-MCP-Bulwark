@@ -76,7 +76,11 @@ func (x *Secrets) scan(v *jsonrpc.Value, ptr string, mask, skipBinary bool, out 
 		}
 		note(ptr, v.Str, ms)
 		if !mask {
-			return v, false
+			if !skipBinary || x.Token == "" || !strings.Contains(v.Str, x.Token) {
+				return v, false
+			}
+			// In a result, the gateway's own token never reaches the client, even under audit (spec 012 AC-14).
+			return &jsonrpc.Value{Kind: jsonrpc.String, Str: strings.ReplaceAll(v.Str, x.Token, "[REDACTED:upstream_token]")}, true
 		}
 		return &jsonrpc.Value{Kind: jsonrpc.String, Str: masked}, true
 	case jsonrpc.Array:
@@ -103,6 +107,9 @@ func (x *Secrets) scan(v *jsonrpc.Value, ptr string, mask, skipBinary bool, out 
 			p := ptr + "/" + escapePtr(redKey) // a location never carries the secret (AC-8)
 			if len(ms) > 0 {
 				note(p, mem.Name, ms)
+				if !mask && skipBinary && x.Token != "" && strings.Contains(name, x.Token) { // as for a string value
+					name, changed = strings.ReplaceAll(name, x.Token, "[REDACTED:upstream_token]"), true
+				}
 				if mask {
 					for { // a counter no other member of this object uses (AC-7)
 						n++
@@ -159,6 +166,9 @@ func (x *Secrets) Handle(_ context.Context, m *jsonrpc.Message, d Direction, s *
 			return Forward, m, nil, nil, nil
 		}
 		if !mask {
+			if out != m { // only the upstream token was replaced (spec 012 AC-14)
+				return Modify, out, fs, []string{"secrets:upstream_token"}, nil
+			}
 			return Forward, m, fs, nil, nil // audit: findings, no control (AC-19a)
 		}
 		return Modify, out, fs, secretControls(fs), nil
