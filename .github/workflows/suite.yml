@@ -25,11 +25,26 @@ jobs:
       - name: Suite twice, in an empty network namespace with loopback up, as the runner user, traced (AC-21, AC-22, AC-30; spec 012 AC-21)
         working-directory: lab/suite
         run: |
+          # strace sometimes hits a known race (PTRACE_LISTEN on a tracee that
+          # is already exiting: EIO), stops tracing and exits 1. Its trace is
+          # then incomplete, so a run that shows that message, whatever the
+          # exit code, is repeated (up to 3 tries) rather than accepted. Any
+          # other failure fails the step at once.
           for i in 1 2; do
-            sudo unshare --net -- sh -c 'ip link set lo up && exec "$@"' sh \
-              setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
-              env CI=true HOME="$HOME" BULWARK_LAB_BIN="$RUNNER_TEMP/bulwark-lab" BULWARK_BIN="$RUNNER_TEMP/bulwark" BULWARK_RESULTS="$RUNNER_TEMP/results-$i.json" \
-              strace -f -qq -e trace=%network,%process -o "$RUNNER_TEMP/trace-$i.txt" "$RUNNER_TEMP/suite.test" -test.count=1
+            for try in 1 2 3; do
+              st=0
+              sudo unshare --net -- sh -c 'ip link set lo up && exec "$@"' sh \
+                setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+                env CI=true HOME="$HOME" BULWARK_LAB_BIN="$RUNNER_TEMP/bulwark-lab" BULWARK_BIN="$RUNNER_TEMP/bulwark" BULWARK_RESULTS="$RUNNER_TEMP/results-$i.json" \
+                strace -f -qq -e trace=%network,%process -o "$RUNNER_TEMP/trace-$i.txt" "$RUNNER_TEMP/suite.test" -test.count=1 \
+                2> "$RUNNER_TEMP/stderr.txt" || st=$?
+              cat "$RUNNER_TEMP/stderr.txt" >&2
+              race=0
+              grep -q '^strace: ptrace(PTRACE_LISTEN,.*Input/output error$' "$RUNNER_TEMP/stderr.txt" && race=1
+              [ "$st" = 0 ] && [ "$race" = 0 ] && break
+              [ "$race" = 1 ] && [ "$try" != 3 ] || exit 1
+              echo "::warning::strace PTRACE_LISTEN race in run $i, try $try; repeating the run"
+            done
           done
       - name: Internet sockets on loopback only, by bulwark and bulwark-lab, in either trace
         run: |
