@@ -73,7 +73,8 @@ type Config struct {
 func Run(ctx context.Context, c Config, stdin io.Reader, stdout io.Writer) error
 
 // Headers returns the metadata headers for one serialized request body (AC-3–AC-5).
-func Headers(body []byte, tools map[string][]Param) (http.Header, error)
+// A plain map, so that httpup.go stays the only file importing net/http.
+func Headers(body []byte, tools map[string][]Param) (map[string]string, error)
 ```
 Configuration:
 ```yaml

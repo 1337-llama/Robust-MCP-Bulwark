@@ -106,6 +106,8 @@ jobs:
         run: go test -run '^$' -fuzz FuzzPinsNoStatusChange -fuzztime 30s ./internal/pipeline
       - name: Fuzz the broker's token check for 30 s (spec 011 T2)
         run: go test -run '^$' -fuzz FuzzCheck -fuzztime 30s ./internal/broker
+      - name: Fuzz the HTTP header encoding for 30 s (spec 012 AC-5)
+        run: go test -run '^$' -fuzz FuzzEncode -fuzztime 30s ./internal/upstream/httpup
   dependency-review:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
