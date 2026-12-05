@@ -163,23 +163,30 @@ func checkAnchors(stateDir string, anchors []audit.Anchor, stdout io.Writer) int
 var errNotRegular = errors.New("not a regular file")
 
 func checkAnchor(stateDir string, a audit.Anchor) (n, total int, ok bool, err error) {
+	// Every path is opened through a Root at audit/, so nothing outside it is
+	// read whatever is swapped in meanwhile; Lstat refuses symbolic links, and
+	// SameFile, a file swapped after the Lstat.
+	root, err := os.OpenRoot(filepath.Join(stateDir, "audit"))
+	if err != nil {
+		return 0, 0, false, err
+	}
+	defer root.Close()
 	id, name, _ := strings.Cut(a.Stream, "/")
-	dir := filepath.Join(stateDir, "audit", id)
-	path := filepath.Join(dir, name)
-	if di, err := os.Lstat(dir); err != nil || !di.IsDir() {
+	if di, err := root.Lstat(id); err != nil || !di.IsDir() {
 		if err == nil {
 			err = errNotRegular // a symbolic link, or not a directory
 		}
 		return 0, 0, false, err
 	}
-	fi, err := os.Lstat(path)
+	path := id + "/" + name
+	fi, err := root.Lstat(path)
 	if err == nil && !fi.Mode().IsRegular() {
 		err = errNotRegular
 	}
 	if err != nil {
 		return 0, 0, false, err
 	}
-	f, err := os.Open(path)
+	f, err := root.Open(path)
 	if err != nil {
 		return 0, 0, false, err
 	}
