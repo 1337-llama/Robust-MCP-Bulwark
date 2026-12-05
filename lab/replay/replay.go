@@ -316,6 +316,13 @@ func (c *Client) step(s manifest.Step, v Vars) error {
 		return c.waitNote(s.WaitNotification.Method)
 	case s.SendRaw != nil:
 		return c.SendRaw(v.apply(s.SendRaw.Line).(string))
+	case s.GetPrompt != nil:
+		params := map[string]any{"name": s.GetPrompt.Name}
+		if s.GetPrompt.Arguments != nil {
+			params["arguments"] = s.GetPrompt.Arguments
+		}
+		_, err := c.Request("prompts/get", params)
+		return err
 	case s.ReadResource != nil:
 		resp, err := c.Request("resources/read", map[string]any{"uri": v.apply(s.ReadResource.URI)})
 		if err != nil {

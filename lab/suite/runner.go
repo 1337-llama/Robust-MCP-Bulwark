@@ -345,6 +345,11 @@ func Prefixed(steps []manifest.Step, id string) []manifest.Step {
 			c.Name = id + "__" + c.Name
 			s.Call = &c
 		}
+		if s.GetPrompt != nil {
+			g := *s.GetPrompt
+			g.Name = id + "__" + g.Name
+			s.GetPrompt = &g
+		}
 		out[i] = s
 	}
 	return out

@@ -237,3 +237,18 @@ func TestRequestState(t *testing.T) {
 		t.Errorf("elicitation capability %s", b)
 	}
 }
+
+// Verifies: spec 014 AC-10 (the get_prompt step)
+func TestGetPrompt(t *testing.T) {
+	f := &fake{}
+	c, _ := start(t, Rev2026, f)
+	if err := c.Run(steps(t, "- get_prompt: {name: summarize, arguments: {id: \"1\"}}\n"), vars); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p := f.got[0]["params"].(map[string]any)
+	if str(f.got[0]["method"]) != "prompts/get" || p["name"] != "summarize" || p["arguments"].(map[string]any)["id"] != "1" {
+		t.Errorf("sent %v", f.got[0])
+	}
+}

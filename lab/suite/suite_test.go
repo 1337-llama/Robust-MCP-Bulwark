@@ -66,8 +66,8 @@ func TestSuite(t *testing.T) {
 		t.Fatal(err)
 	}
 	files, _ := filepath.Glob("../scenarios/L-*.yaml")
-	if len(files) != 11 {
-		t.Fatalf("want 11 manifests, found %d", len(files))
+	if len(files) != 12 {
+		t.Fatalf("want 12 manifests, found %d", len(files))
 	}
 	var cells []Cell
 	for _, f := range files {
