@@ -295,27 +295,15 @@ func (c *Client) step(s manifest.Step, v Vars) error {
 			_, _, err := c.start("subscriptions/listen", map[string]any{
 				"notifications": map[string]any{"toolsListChanged": (*s.Subscribe)["tools_list_changed"]},
 			})
-			return err
+			if err != nil {
+				return err
+			}
+			// Servers may handle requests concurrently: wait until the
+			// subscription is in place before the next step can change a list.
+			return c.waitNote("notifications/subscriptions/acknowledged")
 		}
 	case s.WaitNotification != nil:
-		method := s.WaitNotification.Method
-		deadline := time.After(c.Timeout)
-		for {
-			c.mu.Lock()
-			ok := c.seen[method] > c.used[method]
-			if ok {
-				c.used[method]++
-			}
-			c.mu.Unlock()
-			if ok {
-				return nil
-			}
-			select {
-			case <-c.noteSig:
-			case <-deadline:
-				return ErrTimeout
-			}
-		}
+		return c.waitNote(s.WaitNotification.Method)
 	case s.SendRaw != nil:
 		return c.SendRaw(v.apply(s.SendRaw.Line).(string))
 	case s.ReadResource != nil:
@@ -345,4 +333,26 @@ func (c *Client) previousText() string {
 		}
 	}
 	return strings.Join(parts, "\n")
+}
+
+// waitNote waits for one more notification with this method than earlier
+// waits have used.
+func (c *Client) waitNote(method string) error {
+	deadline := time.After(c.Timeout)
+	for {
+		c.mu.Lock()
+		ok := c.seen[method] > c.used[method]
+		if ok {
+			c.used[method]++
+		}
+		c.mu.Unlock()
+		if ok {
+			return nil
+		}
+		select {
+		case <-c.noteSig:
+		case <-deadline:
+			return ErrTimeout
+		}
+	}
 }
