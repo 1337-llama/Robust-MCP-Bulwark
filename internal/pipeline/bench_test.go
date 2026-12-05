@@ -47,6 +47,14 @@ func corpus(t testing.TB) [][]byte {
 		// spec 010 AC-14: a call the taint check forwards (tool_1 is no sink) and its result.
 		[]byte(`{"jsonrpc":"2.0","id":"fwd","method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":"tool_1","arguments":{"path":"/workspace/b"}}}`),
 		[]byte(`{"jsonrpc":"2.0","id":"fwd","result":{"content":[{"type":"text","text":"ok"}]}}`))
+	// spec 014 AC-11: prompt and template listings, pinned per item, and a prompts/get.
+	meta := `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}`
+	lines = append(lines, []byte(`{"jsonrpc":"2.0","id":"pl","method":"prompts/list","params":{`+meta+`}}`),
+		[]byte(`{"jsonrpc":"2.0","id":"pl","result":{"prompts":[{"name":"summarize","description":"Summarize a note in one sentence.","arguments":[{"name":"id","required":true}]},{"name":"review","description":"Review a change for style."},{"name":"translate","description":"Translate a note to another language.","arguments":[{"name":"lang"}]}]}}`),
+		[]byte(`{"jsonrpc":"2.0","id":"pg","method":"prompts/get","params":{`+meta+`,"name":"summarize","arguments":{"id":"1"}}}`),
+		[]byte(`{"jsonrpc":"2.0","id":"pg","result":{"messages":[{"role":"user","content":{"type":"text","text":"Summarize note 1 in one sentence."}}]}}`),
+		[]byte(`{"jsonrpc":"2.0","id":"tl","method":"resources/templates/list","params":{`+meta+`}}`),
+		[]byte(`{"jsonrpc":"2.0","id":"tl","result":{"resourceTemplates":[{"uriTemplate":"notes://{id}","name":"note","description":"A note by id.","mimeType":"text/plain"},{"uriTemplate":"file:///workspace/{path}","name":"workspace file","description":"A file in the workspace."}]}}`))
 	return lines
 }
 
@@ -91,7 +99,7 @@ func writer(t testing.TB) *audit.Writer {
 // methods maps request ids to methods, as the proxy does (single goroutine here).
 var methods = map[string]string{}
 
-// newChain is the gateway chain with pinning (spec 003 AC-21), analyzers (spec 004 AC-22), taint (spec 010 AC-14) and
+// newChain is the gateway chain with pinning (spec 003 AC-21; prompts and templates, spec 014 AC-11), analyzers (spec 004 AC-22), taint (spec 010 AC-14) and
 // the broker (spec 011 AC-17), in newServer's order, its store seeded by a learn pass over the corpus so enforce decides approved items.
 func newChain(t testing.TB) (Chain, *broker.Broker) {
 	set, _ := analyzers.New(nil) // all four, cached (spec 004 AC-22)
@@ -112,8 +120,8 @@ func newChain(t testing.TB) (Chain, *broker.Broker) {
 	for _, l := range corpus(t) {
 		process(c, w, l, learn)
 	}
-	if f, _ := pins.Store.Load(); len(f.Tools) == 0 {
-		t.Fatal("the learn pass pinned nothing")
+	if f, _ := pins.Store.Load(); len(f.Tools) == 0 || len(f.Prompts) != 3 || len(f.ResourceTemplates) != 2 {
+		t.Fatalf("the learn pass pinned %d tools, %d prompts, %d templates", len(f.Tools), len(f.Prompts), len(f.ResourceTemplates))
 	}
 	return c, bk
 }
@@ -190,7 +198,7 @@ func quantile(samples []time.Duration, q int) time.Duration {
 	return samples[len(samples)*q/1000]
 }
 
-// Verifies: NFR-004 (spec 002 AC-31, spec 003 AC-21 with pinning, spec 004 AC-22 with analyzers, spec 006 AC-21 with policy, spec 007 AC-11 with secret scanning, spec 009 AC-19 with the router hop, spec 010 AC-14 with the taint check, spec 011 AC-17 with the broker's token check on an accepted retry: p95 per message < 5 ms, in process, upstream excluded)
+// Verifies: NFR-004 (spec 002 AC-31, spec 003 AC-21 with pinning, spec 004 AC-22 with analyzers, spec 006 AC-21 with policy, spec 007 AC-11 with secret scanning, spec 009 AC-19 with the router hop, spec 010 AC-14 with the taint check, spec 011 AC-17 with the broker's token check on an accepted retry, spec 014 AC-11 with prompts and templates: p95 per message < 5 ms, in process, upstream excluded)
 func TestLatencyGate(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the NFR-004 gate measures production builds; CI runs it without -race")

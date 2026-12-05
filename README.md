@@ -291,6 +291,23 @@ Each anchor line gets a result. `ANCHOR-OK` means the file still holds the ancho
 
 **Limits:** an anchor covers only the records up to it. Records written after a file's newest anchor, and files created after it, are protected only by the chain, so they can still be cut off or deleted unnoticed. Checkpoint often. Anchors are not signed: they work because the agent can't reach them, not because of cryptography.
 
+### Pinning prompts and resource templates *(v0.2, unreleased)*
+
+v0.1 pinned tools only. v0.2 pins **prompts** (keyed by `name`) and **resource templates** (keyed by `uriTemplate`) the same way: each is fingerprinted as a whole object, the first one seen is unapproved, and a later change is `pin:changed`. In `enforce` mode a prompt or template that isn't approved, or has changed, is removed from its listing, a `prompts/get` for it gets "Unknown prompt", and a `resources/read` whose URI only a hidden template covers is refused. The L-12 scenario runs both attacks.
+
+```bash
+bulwark tools list --server-id notes                  # rows for tools, prompts and templates
+bulwark tools diff --server-id notes --prompt summarize
+bulwark tools approve --server-id notes --prompt summarize --fingerprint sha256:<from the diff>
+bulwark tools approve --server-id notes --resource-template 'notes://{id}' --fingerprint sha256:<from the diff>
+bulwark tools approve --server-id notes --all --fingerprints reviewed.json   # every kind listed in the file
+```
+
+- **Concrete resources are analyzed only, not pinned.** The items in `resources/list` are data that changes all the time, so they go through the analyzers as in v0.1. A URI no listing covers is forwarded, because servers may serve URIs they never list.
+- **The pin store upgrade is one-way.** v0.2 writes `schema_version: 2`, after saving a one-time copy of the old file as `pins.json.v1.bak`. v0.1 refuses a version 2 file, so going back fails closed: restore the backup to downgrade.
+- **After the upgrade, a server in `enforce` has no approved prompts or templates.** All of them are hidden until you approve them, with `learn` mode or `bulwark tools approve`. Tools you already approved stay approved.
+
+
 ## Limitations
 - **Secret detection is patterns for seven well-known formats** (gitleaks' rules). Each string is scanned on its own, so a secret split across two strings or two messages is missed, and so are formats not on the list.
 - **The `tools` CLI is not a human gate.** `tools approve --fingerprint` works for any process running as you. Don't let the agent run `bulwark tools` or reach Bulwark's state directory: give the agent's shell tools a separate user or a container.
