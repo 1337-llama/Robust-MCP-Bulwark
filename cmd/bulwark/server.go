@@ -74,7 +74,7 @@ func newServer(ctx context.Context, cfg *config.Config, id, mode, stateDir strin
 	}
 	chain := pipeline.Chain{
 		pipeline.Revision{Conn: conn},
-		&pipeline.RateLimit{PerSecond: cfg.Limits.NotificationsPerSecond, Now: time.Now, OnListChanged: pins.MarkStale},
+		&pipeline.RateLimit{PerSecond: cfg.Limits.NotificationsPerSecond, Now: time.Now, OnListChanged: pins.MarkStaleFor},
 		&pipeline.BrokerRetry{Broker: bk, ServerID: id}, // spec 011: before the MRTR check, which never sees Bulwark's own round trip (AC-8)
 		&pipeline.MRTR{Table: &mrtr.Table{Now: time.Now}, Enforce: cfg.MRTR.Mode == "enforce", // spec 006: before the pin check
 			Event: func(d map[string]any) { aw.Write(audit.Record{Event: "mrtr_input_required", ServerID: id, Detail: d}) }},

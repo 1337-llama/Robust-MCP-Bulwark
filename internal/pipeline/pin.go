@@ -41,6 +41,7 @@ type Pins struct {
 	gw       Gateway // set by Attach; nil disables gateway-originated requests
 	discover bool    // Bulwark's own server/discover has been sent or was not needed (AC-15)
 	state    map[*kind]*kindState
+	caps     map[string]bool // capabilities of the latest metadata; nil: none seen yet
 }
 
 // kind is one pinned item kind (spec 014 plan.md): its listing, its key, and
@@ -55,6 +56,7 @@ type kind struct {
 	listenFlag string // subscriptions/listen notification flag (2026-07-28)
 	changed    string // list_changed notification method
 	channel    string // analyzer channel
+	capability string // server capability that offers the kind; "" for tools (spec 003 is unconditional)
 	unknown    string // error message for a refused request, before the key
 	pins       func(*registry.File) map[string]*registry.Pin
 	observe    func(*registry.Observed, registry.Listing, time.Time)
@@ -67,8 +69,26 @@ var toolKind = &kind{
 	observe: func(o *registry.Observed, l registry.Listing, now time.Time) { o.ReplaceTools(l, now) },
 }
 
-// kinds in the order they are checked; spec 014 T3 and T4 add the others.
-var kinds = []*kind{toolKind}
+var promptKind = &kind{
+	name: registry.KindPrompt, list: "prompts/list", array: "prompts", key: "name", guarded: "prompts/get",
+	listenFlag: "promptsListChanged", changed: "notifications/prompts/list_changed", channel: "CH-4", capability: "prompts", unknown: "Unknown prompt: ",
+	pins: func(f *registry.File) map[string]*registry.Pin { return f.Prompts },
+	observe: func(o *registry.Observed, l registry.Listing, now time.Time) {
+		o.ReplaceKind(registry.KindPrompt, l, now)
+	},
+}
+
+// kinds in the order they are checked; spec 014 T4 adds resource templates.
+var kinds = []*kind{toolKind, promptKind}
+
+func kindByChange(method string) *kind {
+	for _, k := range kinds {
+		if k.changed == method {
+			return k
+		}
+	}
+	return nil
+}
 
 func kindByList(method string) *kind {
 	for _, k := range kinds {
@@ -285,7 +305,10 @@ func (p *Pins) list(k *kind, m *jsonrpc.Message, s *Session, f *registry.File, c
 		s.Detail = map[string]any{}
 	}
 	s.Detail["ttlMs"], s.Detail["cacheScope"], s.Detail["ttl_hint_ms"] = raw(result.Get("ttlMs")), raw(result.Get("cacheScope")), hint // AC-18
-	for _, t := range items.Elems {                                                                                                    // AC-1a, within and across pages
+	if k != toolKind {
+		s.Detail["kind"] = k.name // spec 014 AC-4
+	}
+	for _, t := range items.Elems { // AC-1a, within and across pages
 		if n := t.Get(k.key); n != nil && n.Kind == jsonrpc.String {
 			if st.seen[n.Str] {
 				st.dup[n.Str] = true
@@ -317,7 +340,7 @@ func (p *Pins) list(k *kind, m *jsonrpc.Message, s *Session, f *registry.File, c
 			}
 			st.exclude[name] = slices.Clone(exclude)
 		}
-		fp := registry.Tool(t, exclude) // no exclude: the whole object (spec 014 AC-1)
+		fp := registry.Tool(t, exclude) // prompts and templates have no exclude_fields: the whole object (spec 014 AC-1)
 		actx.Self = name
 		high, af, obs := p.analyzeObs(k.channel, t, actx, fp, "/"+k.array+"/"+escapePtr(name))
 		findings = append(findings, af...)
@@ -386,11 +409,20 @@ func (p *Pins) call(ctx context.Context, k *kind, m *jsonrpc.Message, s *Session
 		name = n.Str
 	}
 	block := func(rule, control string) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
+		if k != toolKind {
+			if s.Detail == nil {
+				s.Detail = map[string]any{}
+			}
+			s.Detail["kind"] = k.name // spec 014 AC-4
+		}
 		reply, err := jsonrpc.Parse(jsonrpc.ErrorResponse(m.ID, -32602, k.unknown+name, nil), 8)
 		return Block, reply, []Finding{finding(rule, "medium")}, []string{control}, err
 	}
 	p.mu.Lock()
-	stale, allowed := p.st(k).view.check(p.Now(), p.MaxAge, p.MinAge)
+	stale, allowed := false, false
+	if k.capability == "" || p.caps[k.capability] { // never stale for a server without the capability (spec 014 AC-7)
+		stale, allowed = p.st(k).view.check(p.Now(), p.MaxAge, p.MinAge)
+	}
 	gw := p.gw
 	p.mu.Unlock()
 	if stale {
@@ -544,11 +576,19 @@ func (p *Pins) ownDiscover(ctx context.Context, m *jsonrpc.Message, s *Session) 
 }
 
 // MarkStale marks the tool view stale on the event tier, for a
-// notifications/tools/list_changed (AC-16a; wired to RateLimit.OnListChanged).
-func (p *Pins) MarkStale() {
-	p.mu.Lock()
-	p.st(toolKind).view.event = true
-	p.mu.Unlock()
+// notifications/tools/list_changed (AC-16a).
+func (p *Pins) MarkStale() { p.MarkStaleFor(toolKind.changed) }
+
+// MarkStaleFor marks stale, on the event tier, the view of the kind whose
+// list_changed method is given (spec 014 AC-7; wired to
+// RateLimit.OnListChanged). A kind whose capability the server lacks is never
+// re-checked, whatever its view says (see call).
+func (p *Pins) MarkStaleFor(method string) {
+	if k := kindByChange(method); k != nil {
+		p.mu.Lock()
+		p.st(k).view.event = true
+		p.mu.Unlock()
+	}
 }
 
 // view is the gateway's knowledge of the server's tools (AC-16a, AC-17).
@@ -605,6 +645,14 @@ func raw(v *jsonrpc.Value) any {
 // metadata handles a server/discover or initialize result (AC-2, AC-13).
 func (p *Pins) metadata(m *jsonrpc.Message, s *Session, f *registry.File, commandChanged bool) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
 	result := m.Root.Get("result")
+	p.mu.Lock()
+	p.caps = map[string]bool{}
+	if c := result.Get("capabilities"); c != nil && c.Kind == jsonrpc.Object {
+		for _, m := range c.Members {
+			p.caps[m.Name] = true
+		}
+	}
+	p.mu.Unlock()
 	fp := registry.Metadata(result)
 	high, findings, obs := p.analyzeObs("CH-2", result, nil, fp, "/metadata")
 	findings = append(findings, p.observe(func(o *registry.Observed) {
