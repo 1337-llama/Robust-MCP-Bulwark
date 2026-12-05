@@ -1,0 +1,95 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"time"
+
+	"github.com/1337-llama/robust-mcp-bulwark/internal/audit"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/termsafe"
+)
+
+// checkpoint is `bulwark audit checkpoint` (spec 013 AC-1 to AC-3): one
+// anchor line per audit file, for the operator to keep where the agent and
+// its servers can't write.
+func checkpoint(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("checkpoint", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	serverID := fs.String("server-id", "", "anchor only this server's logs")
+	stateDir := fs.String("state-dir", defaultStateDir(), "state directory")
+	if fs.Parse(args) != nil || fs.NArg() != 0 {
+		return 2
+	}
+	if *serverID != "" && !validServerID(*serverID) { // it becomes a glob
+		fmt.Fprintln(stderr, "bulwark: audit: invalid --server-id")
+		return 2
+	}
+	files := auditFiles(*stateDir, *serverID)
+	if len(files) == 0 {
+		fmt.Fprintln(stderr, "bulwark: no audit files found")
+		return 1
+	}
+	code := 0
+	for _, f := range files {
+		stream := filepath.Base(filepath.Dir(f)) + "/" + filepath.Base(f)
+		bad := func(err error) {
+			fmt.Fprintf(stderr, "BROKEN %s: %s\n", termsafe.String(stream), termsafe.String(err.Error()))
+			code = 3
+		}
+		info, err := os.Stat(f)
+		if err != nil {
+			bad(err)
+			continue
+		}
+		// AC-2: sync, then read only what the sync covered; a record a running
+		// gateway appends meanwhile is cut, and a cut last line is never anchored.
+		if err := syncFile(f); err != nil {
+			bad(fmt.Errorf("sync: %w", err))
+			continue
+		}
+		fh, err := os.Open(f)
+		if err != nil {
+			bad(err)
+			continue
+		}
+		n, head, err := audit.Head(io.LimitReader(fh, info.Size()))
+		fh.Close()
+		if errors.Is(err, audit.ErrEmpty) {
+			continue // nothing to anchor (AC-3)
+		}
+		if err != nil {
+			bad(err)
+			continue
+		}
+		a := audit.Anchor{At: time.Now().UTC().Format(time.RFC3339), Head: head, Records: n, Stream: stream}
+		fmt.Fprintf(stdout, "%s\n", a.Line())
+	}
+	return code
+}
+
+// syncFile flushes a file, and on Unix its directory, to disk. It opens the
+// file for appending and writes nothing, which works on every supported OS.
+func syncFile(path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		return err
+	}
+	err = f.Sync()
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil || runtime.GOOS == "windows" { // Windows can't open a directory to sync it
+		return err
+	}
+	d, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}

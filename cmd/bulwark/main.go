@@ -47,6 +47,7 @@ const usage = `usage:
   bulwark serve   [--config FILE] [--state-dir DIR]   (one gateway for every server with command:, 2026-07-28 only)
   bulwark audit   verify  [--server-id ID | FILE...]
   bulwark audit   tail    [--server-id ID] [--event TYPE] [--follow] [--json]
+  bulwark audit   checkpoint [--server-id ID]   (keep the output where the agent can't write)
   bulwark tools   list    --server-id ID [--json]
   bulwark tools   diff    --server-id ID [TOOL | --metadata | --command]
   bulwark tools   approve --server-id ID (TOOL | --metadata | --command) [--fingerprint sha256:...]
@@ -74,6 +75,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return serve(args[1:], stdin, stdout, stderr)
 	case args[0] == "audit" && len(args) > 1 && args[1] == "verify":
 		return verify(args[2:], stdout, stderr)
+	case args[0] == "audit" && len(args) > 1 && args[1] == "checkpoint":
+		return checkpoint(args[2:], stdout, stderr)
 	case args[0] == "audit" && len(args) > 1 && args[1] == "tail":
 		return tail(args[2:], stdout, stderr)
 	case args[0] == "policy" && len(args) > 1 && args[1] == "test":
