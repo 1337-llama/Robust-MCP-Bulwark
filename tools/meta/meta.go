@@ -3,7 +3,7 @@
 //	meta labels   workflows use standard runners, SHA-pinned actions, 10-minute timeouts
 //	meta coverage every requirement traced by a Done spec is named by a test
 //	meta pending  no manifest still waits on a Done spec
-//	meta trace F  the strace output F has no AF_INET/AF_INET6 socket (AC-21)
+//	meta trace F  the strace output F uses internet sockets on loopback only, by bulwark and bulwark-lab (spec 012 AC-21)
 //	meta hidden   no tracked text file contains a Cc/Cf/Zl/Zp character (spec 002 AC-34)
 package main
 
@@ -67,7 +67,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		if bad := inetSockets(string(b)); len(bad) > 0 {
+		if bad := checkTrace(string(b)); len(bad) > 0 {
 			fmt.Println(strings.Join(bad, "\n"))
 			os.Exit(3)
 		}
@@ -253,22 +253,86 @@ var (
 	inetSocket  = regexp.MustCompile(`\bsocket(pair)?\((AF|PF)_INET6?\b`)
 	labExec     = regexp.MustCompile(`\bexecve\("[^"]*bulwark-lab"`)
 	gatewayExec = regexp.MustCompile(`\bexecve\("[^"]*/bulwark"`)
+	tracePID    = regexp.MustCompile(`^(?:\[pid\s+)?(\d+)\]?\s+(.*)$`)
+	execPath    = regexp.MustCompile(`^execve\("([^"]*)"`)
+	childPID    = regexp.MustCompile(`^(?:<\.\.\. )?(?:clone3?|fork|vfork)\b.*= (\d+)$`)
+	sysName     = regexp.MustCompile(`^(?:<\.\.\. )?([a-z0-9_]+)`)
+	inetAddr    = regexp.MustCompile(`sa_family=AF_INET6?\b[^}]*?(?:inet_addr\("([^"]*)"\)|inet_pton\(AF_INET6, "([^"]*)")`)
 )
 
-// inetSockets returns every strace line that creates an internet socket, from
-// any process (strace -f prefixes lines with the PID). AF_UNIX is allowed. A
-// trace with no execve of bulwark-lab proves nothing, so it fails too.
-func inetSockets(trace string) []string {
+// checkTrace applies spec 012 AC-21 to `strace -f -e trace=%network,%process`
+// output: only bulwark and bulwark-lab processes create internet sockets;
+// every connect, and every sendto, sendmsg or sendmmsg with an address, goes to
+// 127.0.0.1 or ::1; only bulwark-lab binds or listens, and only on 127.0.0.1.
+// Each PID's program is what it, or the nearest ancestor, executed. AF_UNIX
+// and AF_NETLINK are allowed. A trace with no execve of bulwark-lab or of
+// bulwark proves nothing, so it fails too (spec 001 AC-21, spec 002 AC-32).
+func checkTrace(trace string) []string {
 	var bad []string
 	if !labExec.MatchString(trace) {
 		bad = append(bad, "trace shows no execve of bulwark-lab: the lab servers did not run under strace")
 	}
-	if !gatewayExec.MatchString(trace) { // spec 002 AC-32: the gateway itself is traced too
+	if !gatewayExec.MatchString(trace) {
 		bad = append(bad, "trace shows no execve of bulwark: the gateway did not run under strace")
 	}
+	parent, prog, pending := map[string]string{}, map[string]string{}, map[string]string{}
+	program := func(pid string) string {
+		for i := 0; pid != "" && i < 1000; i++ {
+			if p, ok := prog[pid]; ok {
+				return p
+			}
+			pid = parent[pid]
+		}
+		return "?"
+	}
 	for _, line := range strings.Split(trace, "\n") {
-		if inetSocket.MatchString(line) {
-			bad = append(bad, line)
+		m := tracePID.FindStringSubmatch(strings.TrimSpace(line))
+		if m == nil {
+			continue
+		}
+		pid, call := m[1], m[2]
+		if e := execPath.FindStringSubmatch(call); e != nil { // an execve that fails returns -1 and changes nothing
+			if strings.HasSuffix(call, "= 0") {
+				prog[pid] = filepath.Base(e[1])
+			} else if strings.HasSuffix(call, "<unfinished ...>") {
+				pending[pid] = filepath.Base(e[1])
+			}
+			continue
+		}
+		if strings.HasPrefix(call, "<... execve resumed>") && strings.HasSuffix(call, "= 0") {
+			prog[pid] = pending[pid]
+			continue
+		}
+		if c := childPID.FindStringSubmatch(call); c != nil {
+			parent[c[1]] = pid
+			continue
+		}
+		name := ""
+		if n := sysName.FindStringSubmatch(call); n != nil {
+			name = n[1]
+		}
+		who := program(pid)
+		loopback := func() bool {
+			addrs := inetAddr.FindAllStringSubmatch(call, -1)
+			if len(addrs) < strings.Count(call, "sa_family=AF_INET") { // an internet address we can't read: fail closed
+				return false
+			}
+			for _, a := range addrs {
+				if a[1] != "127.0.0.1" && a[2] != "::1" {
+					return false
+				}
+			}
+			return true
+		}
+		switch {
+		case inetSocket.MatchString(call) && !strings.HasPrefix(call, "socketpair") && who != "bulwark" && who != "bulwark-lab":
+			bad = append(bad, who+" created an internet socket: "+line)
+		case (name == "connect" || name == "sendto" || name == "sendmsg" || name == "sendmmsg") && !loopback():
+			bad = append(bad, who+" sent to a non-loopback address: "+line)
+		case name == "bind" && strings.Contains(call, "sa_family=AF_INET") && (who != "bulwark-lab" || !strings.Contains(call, `inet_addr("127.0.0.1")`)):
+			bad = append(bad, who+" bound an internet socket: "+line)
+		case name == "listen" && who != "bulwark-lab":
+			bad = append(bad, who+" listened: "+line)
 		}
 	}
 	return bad

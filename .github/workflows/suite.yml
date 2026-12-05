@@ -22,15 +22,16 @@ jobs:
           go test -c -o "$RUNNER_TEMP/suite.test" ./lab/suite
           go build -o "$RUNNER_TEMP/meta" ./tools/meta
           go build -o "$RUNNER_TEMP/ci-summary" ./tools/ci-summary
-      - name: Suite twice, in an empty network namespace, as the runner user, traced (AC-21, AC-22, AC-30)
+      - name: Suite twice, in an empty network namespace with loopback up, as the runner user, traced (AC-21, AC-22, AC-30; spec 012 AC-21)
         working-directory: lab/suite
         run: |
           for i in 1 2; do
-            sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+            sudo unshare --net -- sh -c 'ip link set lo up && exec "$@"' sh \
+              setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
               env CI=true HOME="$HOME" BULWARK_LAB_BIN="$RUNNER_TEMP/bulwark-lab" BULWARK_BIN="$RUNNER_TEMP/bulwark" BULWARK_RESULTS="$RUNNER_TEMP/results-$i.json" \
-              strace -f -qq -e trace=%network,execve -o "$RUNNER_TEMP/trace-$i.txt" "$RUNNER_TEMP/suite.test" -test.count=1
+              strace -f -qq -e trace=%network,%process -o "$RUNNER_TEMP/trace-$i.txt" "$RUNNER_TEMP/suite.test" -test.count=1
           done
-      - name: No internet sockets in either trace
+      - name: Internet sockets on loopback only, by bulwark and bulwark-lab, in either trace
         run: |
           "$RUNNER_TEMP/meta" trace "$RUNNER_TEMP/trace-1.txt"
           "$RUNNER_TEMP/meta" trace "$RUNNER_TEMP/trace-2.txt"
