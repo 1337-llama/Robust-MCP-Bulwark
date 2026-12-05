@@ -190,7 +190,28 @@ servers:
 - **Names.** Tools and prompts are listed as `<server-id>__<name>` (for example `fs__read_file`), and a call is routed by that prefix. Server IDs use `A-Z a-z 0-9 . _ -`, must not contain `__`, must not start or end with `_`, and can't be `.`, `..` or end in `.observed`. Resource URIs are not renamed. A read goes to the one server that lists the URI or has a matching template. A URI that two servers claim is refused rather than guessed, so one server can't capture another's reads.
 - **Revision.** `serve` speaks MCP revision 2026-07-28 only. A 2025-11-25 client is refused with `-32022`; use `wrap` for those clients.
 - **Failures stay local.** A server that crashes is marked down: its tools leave the listings, and the others keep working. It is restarted after 1 s, 2 s and 4 s, at most `limits.restart_limit` times (default 3). Routing decisions go to their own audit stream, `audit/_gateway/`.
-- **Remote servers** (`url:`, Streamable HTTP, revision 2026-07-28) are started by `serve` *(v0.2, unreleased)*: `https`, or `http` to a loopback IP only, with an optional bearer token from `token_env` or `token_file`. `wrap` stays stdio only.
+- **Remote servers** (`url:`) are covered in the next section.
+
+### Remote servers over HTTP *(v0.2, unreleased)*
+
+`serve` can also front a remote MCP server that speaks Streamable HTTP (revision 2026-07-28). Give it `url:` instead of `command:`. It gets the same pins, policy, mode and audit stream as a local server, and its identity is a hash of the URL, so a changed URL needs approving like a changed command.
+
+<!-- http-example: tested by cmd/bulwark/servehttp_test.go -->
+```yaml
+version: 1
+servers:
+  docs:
+    url: https://mcp.example.com/mcp
+    token_env: DOCS_MCP_TOKEN        # or token_file: ~/.config/bulwark/docs.token (chmod 600)
+    mode: enforce
+  local:
+    url: http://127.0.0.1:8931/mcp   # plain http only to a loopback IP
+```
+
+- **URLs.** `https`, or `http` to an IP literal in `127.0.0.0/8` or `::1` (not the name `localhost`). No user info or fragment in the URL.
+- **Token.** `token_env` (an environment variable) or `token_file` (a file only you can read), at least 16 characters, sent as `Authorization: Bearer` to that URL only. A response that echoes it reaches the client as `[REDACTED:upstream_token]`, and Bulwark replaces it in the audit log and on stderr. That masking matches the exact token; a server that returns it transformed (Base64, split up) isn't caught. A missing or unreadable token stops `serve` before any server starts.
+- **Timeouts.** `http_connect_timeout` (10 s), `http_response_header_timeout` (30 s), `http_idle_timeout` (60 s between events) and `http_request_timeout` (300 s per request); a `subscriptions/listen` stream has only the first two. `limits.max_message_bytes` and `limits.notifications_per_second` apply to every response and stream.
+- **Not supported:** OAuth (a static token only), servers that speak only 2025-11-25 (marked down at start), HTTP proxies (`HTTP_PROXY` and `HTTPS_PROXY` are ignored), redirects (never followed, so the token can't be sent elsewhere), and compressed responses.
 
 ### Containing a hijacked session: taint labels *(v0.2, unreleased)*
 

@@ -10,5 +10,5 @@ Each task takes under about an hour, is written test-first, and can be verified 
 - [x] **T6:** LAB ONLY `labkit/http.go` (go-sdk handler, header check, port file, bridge); `bulwark-lab --http` and `bridge`; the lab scan rule. (AC-17)
 - [x] **T7:** CI: loopback up in the namespace, the trace with process events, and `meta trace`'s per-program socket rule. (AC-21)
 - [x] **T8:** `transport: http` in the manifest and runner; `L-10.yaml` with two runs; L-10 in `serve-enforce`. (AC-18)
-- [ ] **T9:** The logged HTTP round-trip figure; README section. (AC-19, AC-20)
+- [x] **T9:** The logged HTTP round-trip figure; README section. (AC-19, AC-20)
 - [ ] **T10:** Demonstrate every acceptance criterion; set status to `Done`.
