@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -34,7 +35,7 @@ func TestStore(t *testing.T) {
 	}
 	wg.Wait()
 	f, err = s.Load()
-	if err != nil || len(f.Tools) != 8 || f.SchemaVersion != 1 || f.Tools["tool_3"].Status != "approved" {
+	if err != nil || len(f.Tools) != 8 || f.SchemaVersion != 2 || f.Tools["tool_3"].Status != "approved" {
 		t.Fatalf("lost updates: %d tools, %v", len(f.Tools), err)
 	}
 	if fi, _ := os.Stat(s.Path); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 { // Windows has no Unix mode bits
@@ -51,9 +52,40 @@ func TestStore(t *testing.T) {
 	if after, _ := os.ReadFile(s.Path); string(after) != string(before) {
 		t.Error("a failed update changed the store")
 	}
-	os.WriteFile(s.Path, []byte(`{"schema_version":2}`), 0o600)
-	if _, err := s.Load(); err == nil {
-		t.Error("unknown schema_version accepted")
+	for _, v := range []string{"0", "3"} {
+		os.WriteFile(s.Path, []byte(`{"schema_version":`+v+`}`), 0o600)
+		if _, err := s.Load(); err == nil {
+			t.Errorf("schema_version %s accepted", v)
+		}
+	}
+}
+
+// Verifies: FR-048 (spec 014 AC-2: a version 1 store reads with empty prompt
+// and template maps and is saved as version 2; version 2 round-trips)
+func TestStoreV2(t *testing.T) {
+	s := Store{Path: filepath.Join(t.TempDir(), "fs.json")}
+	os.WriteFile(s.Path, []byte(`{"schema_version":1,"server_id":"fs","command_digest":"sha256:c","tools":{"read":{"fingerprint":"sha256:r","status":"approved"}}}`), 0o600)
+	f, err := s.Load()
+	if err != nil || f.Prompts == nil || f.ResourceTemplates == nil || len(f.Prompts)+len(f.ResourceTemplates) != 0 || f.Tools["read"] == nil {
+		t.Fatalf("v1: %+v %v", f, err)
+	}
+	s.Update(func(f *File) error {
+		f.Prompts["summarize"] = &Pin{Fingerprint: "sha256:p", Status: "approved"}
+		f.ResourceTemplates["notes://{id}"] = &Pin{Fingerprint: "sha256:t", Status: "approved"}
+		return nil
+	})
+	b, _ := os.ReadFile(s.Path)
+	for _, want := range []string{`"schema_version": 2`, `"prompts": {`, `"resource_templates": {`, `"notes://{id}"`} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("saved store lacks %s:\n%s", want, b)
+		}
+	}
+	if f, err := s.Load(); err != nil || f.Prompts["summarize"].Fingerprint != "sha256:p" || f.ResourceTemplates["notes://{id}"].Status != "approved" || f.Tools["read"] == nil {
+		t.Fatalf("v2 round trip: %+v %v", f, err)
+	}
+	os.Remove(s.Path)
+	if f, err := s.Load(); err != nil || f.SchemaVersion != 2 || f.Prompts == nil || f.ResourceTemplates == nil {
+		t.Errorf("a new store: %+v %v", f, err)
 	}
 }
 

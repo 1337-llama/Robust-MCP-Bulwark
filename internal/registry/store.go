@@ -10,13 +10,17 @@ import (
 	"time"
 )
 
-// File is the pin store for one server (DESIGN.md §6.4, schema_version 1).
+// File is the pin store for one server (DESIGN.md §6.4). Version 2 adds
+// prompts and resource templates (spec 014 AC-2); a version 1 file is read
+// with both empty and saved as version 2, so the upgrade is one-way.
 type File struct {
-	SchemaVersion int             `json:"schema_version"`
-	ServerID      string          `json:"server_id"`
-	CommandDigest string          `json:"command_digest"`
-	Metadata      *Pin            `json:"metadata,omitempty"`
-	Tools         map[string]*Pin `json:"tools"`
+	SchemaVersion     int             `json:"schema_version"`
+	ServerID          string          `json:"server_id"`
+	CommandDigest     string          `json:"command_digest"`
+	Metadata          *Pin            `json:"metadata,omitempty"`
+	Tools             map[string]*Pin `json:"tools"`
+	Prompts           map[string]*Pin `json:"prompts"`            // by name
+	ResourceTemplates map[string]*Pin `json:"resource_templates"` // by uriTemplate
 }
 
 // Store is <state_dir>/pins/<server_id>.json, written atomically under an
@@ -44,21 +48,25 @@ func (s Store) Identity() (Identity, error) {
 // Load reads the store; a missing file is an empty store.
 func (s Store) Load() (*File, error) {
 	b, err := os.ReadFile(s.Path)
-	if errors.Is(err, os.ErrNotExist) {
-		return &File{SchemaVersion: 1, Tools: map[string]*Pin{}}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
 	var f File
-	if err := json.Unmarshal(b, &f); err != nil {
-		return nil, fmt.Errorf("pin store %s: %w", s.Path, err)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		f.SchemaVersion = 2
+	case err != nil:
+		return nil, err
+	default:
+		if err := json.Unmarshal(b, &f); err != nil {
+			return nil, fmt.Errorf("pin store %s: %w", s.Path, err)
+		}
+		if f.SchemaVersion != 1 && f.SchemaVersion != 2 {
+			return nil, fmt.Errorf("pin store %s: unsupported schema_version %d", s.Path, f.SchemaVersion)
+		}
+		f.SchemaVersion = 2 // saved as version 2 from now on
 	}
-	if f.SchemaVersion != 1 {
-		return nil, fmt.Errorf("pin store %s: unsupported schema_version %d", s.Path, f.SchemaVersion)
-	}
-	if f.Tools == nil {
-		f.Tools = map[string]*Pin{}
+	for _, m := range []*map[string]*Pin{&f.Tools, &f.Prompts, &f.ResourceTemplates} {
+		if *m == nil {
+			*m = map[string]*Pin{}
+		}
 	}
 	return &f, nil
 }
