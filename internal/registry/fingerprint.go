@@ -23,6 +23,10 @@ func Tool(tool *jsonrpc.Value, exclude []string) string {
 	return sum(v)
 }
 
+// Whole fingerprints a whole prompt or resource template as received (spec
+// 014 AC-1): every field counts, and there are no excluded fields.
+func Whole(item *jsonrpc.Value) string { return sum(item) }
+
 // volatile members of a discover or initialize result change between calls
 // without changing what the model sees (AC-2).
 var volatile = map[string]bool{"ttlMs": true, "cacheScope": true, "resultType": true}
