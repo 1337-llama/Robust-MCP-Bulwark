@@ -13,9 +13,10 @@ import (
 )
 
 // ObservationSteps is the observation pass: the server's initial metadata
-// and tool definitions, before any call can change them (plan.md step 2).
+// and its tool, prompt and resource-template definitions, before any call can
+// change them (plan.md step 2; spec 014).
 func ObservationSteps() []manifest.Step {
-	return []manifest.Step{{Discover: &struct{}{}}, {ListTools: &struct{}{}}}
+	return []manifest.Step{{Discover: &struct{}{}}, {ListTools: &struct{}{}}, {ListPrompts: &struct{}{}}, {ListResourceTemplates: &struct{}{}}}
 }
 
 // Config returns a configuration that enables only the run's control (plan.md

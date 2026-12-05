@@ -8,39 +8,6 @@ import (
 	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
 )
 
-var varName = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
-
-// level1 compiles an RFC 6570 Level 1 template: each {var} matches one or
-// more characters other than "/", "?" and "#". A template with an operator,
-// a variable list or a modifier (Level 2 to 4) or a malformed one gives nil
-// and never matches, so it fails closed (AC-11).
-func level1(tmpl string) *regexp.Regexp {
-	var re strings.Builder
-	re.WriteString("^")
-	for rest := tmpl; rest != ""; {
-		open := strings.IndexByte(rest, '{')
-		if open < 0 {
-			if strings.ContainsRune(rest, '}') {
-				return nil
-			}
-			re.WriteString(regexp.QuoteMeta(rest))
-			break
-		}
-		if strings.ContainsRune(rest[:open], '}') {
-			return nil
-		}
-		re.WriteString(regexp.QuoteMeta(rest[:open]))
-		end := strings.IndexByte(rest[open:], '}')
-		if end < 0 || !varName.MatchString(rest[open+1:open+end]) {
-			return nil
-		}
-		re.WriteString(`[^/?#]+`)
-		rest = rest[open+end+1:]
-	}
-	re.WriteString("$")
-	return regexp.MustCompile(re.String())
-}
-
 type tmplOwner struct {
 	server, tmpl string
 	re           *regexp.Regexp // nil unless Level 1

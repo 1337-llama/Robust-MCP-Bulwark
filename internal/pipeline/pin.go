@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"github.com/1337-llama/robust-mcp-bulwark/internal/analyzers"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/registry"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/uritmpl"
 )
 
 // Pins applies tool and metadata pinning (spec 003 AC-9 to AC-13): it filters
@@ -42,6 +44,8 @@ type Pins struct {
 	discover bool    // Bulwark's own server/discover has been sent or was not needed (AC-15)
 	state    map[*kind]*kindState
 	caps     map[string]bool // capabilities of the latest metadata; nil: none seen yet
+	listed   map[string]bool // URIs of the latest resources/list the client asked for (spec 014 AC-6); a re-check never fetches it, so a removed resource stays readable until the next one
+	resFresh bool            // a resources/list request without a cursor started a new listing
 }
 
 // kind is one pinned item kind (spec 014 plan.md): its listing, its key, and
@@ -78,8 +82,18 @@ var promptKind = &kind{
 	},
 }
 
-// kinds in the order they are checked; spec 014 T4 adds resource templates.
-var kinds = []*kind{toolKind, promptKind}
+// templateKind guards resources/read by URI, not by key (spec 014 AC-6; see readControl).
+var templateKind = &kind{
+	name: registry.KindResourceTemplate, list: "resources/templates/list", array: "resourceTemplates", key: "uriTemplate", guarded: "resources/read",
+	listenFlag: "resourcesListChanged", changed: "notifications/resources/list_changed", channel: "CH-5", capability: "resources",
+	pins: func(f *registry.File) map[string]*registry.Pin { return f.ResourceTemplates },
+	observe: func(o *registry.Observed, l registry.Listing, now time.Time) {
+		o.ReplaceKind(registry.KindResourceTemplate, l, now)
+	},
+}
+
+// kinds in the order they are checked.
+var kinds = []*kind{toolKind, promptKind, templateKind}
 
 func kindByChange(method string) *kind {
 	for _, k := range kinds {
@@ -138,7 +152,7 @@ func (p *Pins) Match(m *jsonrpc.Message, d Direction, s *Session) bool {
 	case d == ServerToClient && m.Kind == jsonrpc.Response && s.Method == "subscriptions/listen":
 		return true // the stream closed
 	case d == ServerToClient && m.Kind == jsonrpc.Response && m.Root.Get("result") != nil:
-		return kindByList(s.Method) != nil || s.Method == "server/discover" || s.Method == "initialize"
+		return kindByList(s.Method) != nil || s.Method == "resources/list" || s.Method == "server/discover" || s.Method == "initialize"
 	case d == ClientToServer && m.Kind == jsonrpc.Request:
 		return true // guarded requests, listings, subscriptions/listen, and the first modern request (AC-15)
 	}
@@ -184,7 +198,25 @@ func (p *Pins) Handle(ctx context.Context, m *jsonrpc.Message, d Direction, s *S
 		return v, r, append(pre, f...), dedupe(append(preControls, c...)), err
 	}
 	if d == ClientToServer {
+		if m.Method == "resources/list" && m.Root.Get("params").Get("cursor") == nil {
+			p.mu.Lock()
+			p.resFresh = true
+			p.mu.Unlock()
+		}
 		return Forward, m, pre, preControls, nil
+	}
+	if s.Method == "resources/list" { // the concrete resources a read may name (spec 014 AC-6)
+		p.mu.Lock()
+		if p.listed == nil || p.resFresh {
+			p.listed, p.resFresh = map[string]bool{}, false
+		}
+		for _, r := range m.Root.Get("result").Get("resources").Elems {
+			if u := r.Get("uri"); u != nil && u.Kind == jsonrpc.String {
+				p.listed[u.Str] = true
+			}
+		}
+		p.mu.Unlock()
+		return Forward, m, nil, nil, nil
 	}
 	f, err := p.Store.Load()
 	if err != nil {
@@ -404,8 +436,12 @@ func (p *Pins) call(ctx context.Context, k *kind, m *jsonrpc.Message, s *Session
 	if s.Mode != "enforce" {
 		return Forward, m, nil, nil, nil
 	}
+	field := k.key
+	if k == templateKind {
+		field = "uri"
+	}
 	name := ""
-	if n := m.Root.Get("params").Get(k.key); n != nil && n.Kind == jsonrpc.String {
+	if n := m.Root.Get("params").Get(field); n != nil && n.Kind == jsonrpc.String {
 		name = n.Str
 	}
 	block := func(rule, control string) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
@@ -415,7 +451,15 @@ func (p *Pins) call(ctx context.Context, k *kind, m *jsonrpc.Message, s *Session
 			}
 			s.Detail["kind"] = k.name // spec 014 AC-4
 		}
-		reply, err := jsonrpc.Parse(jsonrpc.ErrorResponse(m.ID, -32602, k.unknown+name, nil), 8)
+		line := jsonrpc.ErrorResponse(m.ID, -32602, k.unknown+name, nil)
+		if k == templateKind { // 2026-07-28 server/resources; -32002 under 2025-11-25
+			code, data := -32602, &jsonrpc.Value{Kind: jsonrpc.Object, Members: []jsonrpc.Member{{Name: "uri", Value: &jsonrpc.Value{Kind: jsonrpc.String, Str: name}}}}
+			if s.Revision != "2026-07-28" {
+				code = -32002
+			}
+			line = jsonrpc.ErrorResponse(m.ID, code, "Resource not found", data)
+		}
+		reply, err := jsonrpc.Parse(line, 8)
 		return Block, reply, []Finding{finding(rule, "medium")}, []string{control}, err
 	}
 	p.mu.Lock()
@@ -442,6 +486,9 @@ func (p *Pins) call(ctx context.Context, k *kind, m *jsonrpc.Message, s *Session
 	}
 	p.mu.Lock()
 	control, listed := p.st(k).hidden[name]
+	if k == templateKind {
+		control, listed = p.readControl(name), true
+	}
 	p.mu.Unlock()
 	if listed && control == "" {
 		return Forward, m, nil, nil, nil
@@ -454,6 +501,35 @@ func (p *Pins) call(ctx context.Context, k *kind, m *jsonrpc.Message, s *Session
 		rule = "pin." + strings.TrimPrefix(control, "pin:")
 	}
 	return block(rule, control)
+}
+
+// readControl decides a resources/read of uri (spec 014 AC-6; callers hold
+// p.mu): a listed resource or an exact Level 1 match of a visible template is
+// allowed; otherwise the control of the first hidden template, in key order,
+// that claims it (a prefix match beyond Level 1). A URI no listing covers is
+// allowed, since servers may serve URIs they never list.
+func (p *Pins) readControl(uri string) string {
+	if p.listed[uri] {
+		return ""
+	}
+	st := p.st(templateKind)
+	keys := make([]string, 0, len(st.hidden))
+	for t, c := range st.hidden {
+		if c == "" {
+			if re := uritmpl.Level1(t); re != nil && re.MatchString(uri) {
+				return ""
+			}
+			continue
+		}
+		keys = append(keys, t)
+	}
+	slices.Sort(keys)
+	for _, t := range keys {
+		if uritmpl.Claims(t, uri) {
+			return st.hidden[t]
+		}
+	}
+	return ""
 }
 
 // recheck fetches the whole listing of kind k itself (AC-15a–c) and applies it to the view.
@@ -474,6 +550,12 @@ func (p *Pins) recheck(ctx context.Context, k *kind, gw Gateway, trigger *jsonrp
 			members = append(members, jsonrpc.Member{Name: "_meta", Value: meta})
 		}
 		resp, err := p.request(ctx, gw, k.list, &jsonrpc.Value{Kind: jsonrpc.Object, Members: members})
+		if errors.Is(err, errMethodNotFound) && k == templateKind && cursor == nil {
+			// The resources capability doesn't promise resources/templates/list:
+			// a server without it has no templates (spec 014 AC-6).
+			resp, _ = jsonrpc.Parse([]byte(`{"jsonrpc":"2.0","id":0,"result":{"resourceTemplates":[]}}`), 8)
+			err = nil
+		}
 		if err != nil {
 			return err
 		}
@@ -523,10 +605,16 @@ func (p *Pins) request(ctx context.Context, gw Gateway, method string, params *j
 		return nil, err
 	}
 	if resp.Root.Get("result") == nil {
+		if c := resp.Root.Get("error").Get("code"); c != nil && string(jsonrpc.Serialize(c)) == "-32601" {
+			return nil, fmt.Errorf("%s: %w", method, errMethodNotFound)
+		}
 		return nil, errors.New(method + ": error response")
 	}
 	return resp, nil
 }
+
+// errMethodNotFound is a JSON-RPC -32601 answer to a gateway-originated request.
+var errMethodNotFound = errors.New("method not found")
 
 // ownMeta copies the protocol version and client capabilities from the client
 // request that triggered a gateway-originated request (AC-15a, 2026-07-28).

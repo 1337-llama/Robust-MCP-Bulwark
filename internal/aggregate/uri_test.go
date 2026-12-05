@@ -9,32 +9,6 @@ import (
 	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
 )
 
-// Verifies: FR-041 (spec 009 AC-11: RFC 6570 Level 1 matching only)
-func TestLevel1Match(t *testing.T) {
-	for _, c := range []struct {
-		tmpl, uri string
-		want      bool
-	}{
-		{"file:///notes/{id}", "file:///notes/42", true},
-		{"file:///notes/{id}", "file:///notes/a/b", false}, // a variable stays within one path segment
-		{"file:///notes/{id}", "file:///notes/", false},    // and is never empty
-		{"file:///notes/{id}", "file:///notes/42?x=1", false},
-		{"mail://{box}/{n}", "mail://inbox/7", true},
-		{"mail://{box}/{n}", "mail://inbox/7/x", false},
-		{"db://t.{table}", "db://t.users", true},
-		{"db://t.{table}", "dbx//t.users", false}, // literals are literal, "." included
-		{"file:///{+path}", "file:///a/b", false}, // operators never match
-		{"search://{?q}", "search://?q=x", false},
-		{"file:///{a,b}", "file:///x,y", false}, // a variable list is Level 3
-		{"file:///{", "file:///x", false},       // malformed
-		{"file:///x", "file:///x", true},        // no variables: an exact string
-	} {
-		if re := level1(c.tmpl); (re != nil && re.MatchString(c.uri)) != c.want {
-			t.Errorf("%q vs %q: want %v", c.tmpl, c.uri, c.want)
-		}
-	}
-}
-
 // resourcer serves listed resources and templates, and records what it is asked.
 type resourcer struct {
 	mu        sync.Mutex

@@ -14,8 +14,9 @@ type Inspect struct{ Analyzers *analyzers.Set }
 
 func (Inspect) Name() string { return "inspect" }
 
-// prompts/list is analyzed per prompt by the pin check (spec 014 AC-4), so not here.
-var inspected = map[string]string{"prompts/get": "CH-4", "resources/list": "CH-5", "resources/templates/list": "CH-5"}
+// prompts/list and resources/templates/list are analyzed per item by the pin
+// check (spec 014 AC-4), so not here.
+var inspected = map[string]string{"prompts/get": "CH-4", "resources/list": "CH-5"}
 
 func (i Inspect) Match(m *jsonrpc.Message, d Direction, s *Session) bool {
 	if i.Analyzers == nil || d != ServerToClient {

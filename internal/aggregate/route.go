@@ -13,6 +13,7 @@ import (
 
 	"github.com/1337-llama/robust-mcp-bulwark/internal/audit"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/uritmpl"
 )
 
 type route int
@@ -425,7 +426,7 @@ func (r *router) snapshot(method, key string) *snapshot {
 		for i, items := range lists {
 			for _, it := range items {
 				if v := it.Get(field); v != nil && v.Kind == jsonrpc.String {
-					r.tmplIndex = append(r.tmplIndex, tmplOwner{cs[i].id, v.Str, level1(v.Str)})
+					r.tmplIndex = append(r.tmplIndex, tmplOwner{cs[i].id, v.Str, uritmpl.Level1(v.Str)})
 				}
 			}
 		}
