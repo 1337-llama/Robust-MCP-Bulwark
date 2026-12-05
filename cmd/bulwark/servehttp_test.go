@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/1337-llama/robust-mcp-bulwark/internal/config"
 )
 
 type lockedBuf struct {
@@ -140,5 +142,32 @@ func TestServeHTTPRefusals(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(gw[0]); !strings.Contains(string(b), `"event":"server_down","server_id":"_gateway","reason":"revision","detail":{"server_id":"old"}`) {
 		t.Errorf("gateway stream: %s", b)
+	}
+}
+
+// Verifies: FR-040 (spec 012 AC-20: the README documents url:, the token options,
+// the loopback rule and the limits, and its example is a valid configuration)
+func TestReadmeHTTP(t *testing.T) {
+	b, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut(string(b), "<!-- http-example: tested by cmd/bulwark/servehttp_test.go -->\n```yaml\n")
+	yaml, section, ok2 := strings.Cut(rest, "```")
+	if !ok || !ok2 {
+		t.Fatal("README HTTP example not found")
+	}
+	cfg, err := config.Parse([]byte(yaml))
+	if err != nil {
+		t.Fatalf("README config: %v", err)
+	}
+	if cfg.Servers["docs"].URL == "" || cfg.Servers["docs"].TokenEnv == "" || cfg.Servers["local"].URL == "" {
+		t.Errorf("servers %+v", cfg.Servers)
+	}
+	section, _, _ = strings.Cut(section, "\n### ")
+	for _, want := range []string{"token_env", "token_file", "127.0.0.0/8", "localhost", "OAuth", "2025-11-25", "HTTP_PROXY", "redirects"} {
+		if !strings.Contains(section, want) {
+			t.Errorf("the README's HTTP section doesn't mention %s", want)
+		}
 	}
 }
