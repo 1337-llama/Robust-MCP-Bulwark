@@ -7,6 +7,7 @@ package audit
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -61,6 +62,27 @@ type Writer struct {
 	synced bool
 	timer  *time.Timer
 	err    error // first failed fsync; returned by the next Write and by Close
+	hide   [][]byte
+}
+
+// Hide replaces secret, as it appears JSON-encoded, in every later record
+// (spec 012 AC-14: an upstream token never reaches the audit file). Call it
+// before the first Write that could carry the secret.
+func (w *Writer) Hide(secret string) {
+	if secret == "" {
+		return
+	}
+	b, _ := json.Marshal(secret)
+	w.mu.Lock()
+	w.hide = append(w.hide, b[1:len(b)-1])
+	w.mu.Unlock()
+}
+
+func (w *Writer) mask(b []byte) []byte {
+	for _, h := range w.hide {
+		b = bytes.ReplaceAll(b, h, []byte("[REDACTED:upstream_token]"))
+	}
+	return b
 }
 
 // Open creates <dir>/<UTC start>-<pid>.jsonl and loads (or creates, mode
@@ -146,6 +168,7 @@ func (w *Writer) Write(r Record) error {
 	if err != nil {
 		return err
 	}
+	body = w.mask(body)
 	h, err := hashOf(body)
 	if err != nil {
 		return err
@@ -155,6 +178,7 @@ func (w *Writer) Write(r Record) error {
 	if err != nil {
 		return err
 	}
+	line = w.mask(line)
 	if _, err := w.f.Write(append(line, '\n')); err != nil {
 		return err
 	}

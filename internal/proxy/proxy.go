@@ -42,15 +42,20 @@ type Options struct {
 	Conn           *mcprev.Conn
 	Audit          Auditor
 	GracePeriod    time.Duration // each shutdown wait (AC-4: 5 s)
-	Digest         string        // command_digest, for the start record
+	Digest         string        // command_digest, or url_digest with Transport, for the start record
 	ConfigDigest   string
 	Version        string
 	OnStart        func(pipeline.Gateway) // called once the server is running
+	// Transport, when set, is used in place of a child process: it reads the
+	// lines a child's stdin would get and writes what a child would print,
+	// until stdin closes or ctx ends (spec 012: HTTP upstreams).
+	Transport func(ctx context.Context, stdin io.Reader, stdout io.Writer) error
 }
 
 type Proxy struct {
 	o        Options
 	cmd      *exec.Cmd
+	stop     func(os.Signal) // signals the child, or ends the Transport
 	sess     pipeline.Session
 	sessMu   sync.Mutex
 	toChild  *lockedWriter
@@ -96,39 +101,61 @@ func Run(ctx context.Context, o Options, argv []string, stdin io.Reader, stdout,
 		gone: make(chan struct{}), clientReq: map[string]string{}, serverReq: map[string]bool{}, cancelled: map[string]bool{},
 		own: map[string]chan *jsonrpc.Message{}, prefix: "bulwark-" + hex.EncodeToString(b) + "-"}
 	ignoreSIGPIPE()
-	p.cmd = exec.Command(argv[0], argv[1:]...) // no shell; environment inherited unchanged (AC-1)
-	p.cmd.Stderr = stderr                      // byte-for-byte (AC-3)
-	p.cmd.WaitDelay = time.Second              // if stderr is copied through a pipe a grandchild holds, Wait still returns
-	ownGroup(p.cmd)
-	childIn, err := p.cmd.StdinPipe()
-	if err != nil {
-		return 70, err
+	var (
+		childIn io.WriteCloser
+		outR    io.ReadCloser
+		stop    func(os.Signal) // signals the child's process group
+		exited  = make(chan error, 1)
+	)
+	if o.Transport != nil {
+		tctx, tcancel := context.WithCancel(ctx)
+		inR, inW := io.Pipe()
+		oR, oW := io.Pipe()
+		childIn, outR = inW, oR
+		stop = func(os.Signal) { tcancel(); inR.Close() } // any signal ends the transport
+		p.toChild = &lockedWriter{w: childIn}
+		go func() { err := o.Transport(tctx, inR, oW); oW.Close(); tcancel(); exited <- err }()
+	} else {
+		p.cmd = exec.Command(argv[0], argv[1:]...) // no shell; environment inherited unchanged (AC-1)
+		p.cmd.Stderr = stderr                      // byte-for-byte (AC-3)
+		p.cmd.WaitDelay = time.Second              // if stderr is copied through a pipe a grandchild holds, Wait still returns
+		ownGroup(p.cmd)
+		in, err := p.cmd.StdinPipe()
+		if err != nil {
+			return 70, err
+		}
+		// The child's stdout is an os.Pipe we own, not StdoutPipe: Wait then returns
+		// as soon as the child exits, even if a grandchild keeps the pipe open (AC-4).
+		r, w, err := os.Pipe()
+		if err != nil {
+			return 70, err
+		}
+		p.cmd.Stdout = w
+		if err := p.cmd.Start(); err != nil {
+			return 70, err
+		}
+		w.Close()
+		childIn, outR = in, r
+		stop = func(s os.Signal) { signalGroup(p.cmd, s) }
+		p.toChild = &lockedWriter{w: childIn}
+		go func() { exited <- p.cmd.Wait() }()
 	}
-	// The child's stdout is an os.Pipe we own, not StdoutPipe: Wait then returns
-	// as soon as the child exits, even if a grandchild keeps the pipe open (AC-4).
-	outR, outW, err := os.Pipe()
-	if err != nil {
-		return 70, err
-	}
-	p.cmd.Stdout = outW
-	if err := p.cmd.Start(); err != nil {
-		return 70, err
-	}
-	outW.Close()
-	p.toChild = &lockedWriter{w: childIn}
+	p.stop = stop
 	if o.OnStart != nil {
 		o.OnStart(p)
 	}
-	p.audit(audit.Record{Event: "start", Detail: map[string]any{"mode": o.Mode, "command_digest": o.Digest, "config_digest": o.ConfigDigest, "version": o.Version}})
+	digestKey := "command_digest"
+	if o.Transport != nil {
+		digestKey = "url_digest" // spec 012 AC-16
+	}
+	p.audit(audit.Record{Event: "start", Detail: map[string]any{"mode": o.Mode, digestKey: o.Digest, "config_digest": o.ConfigDigest, "version": o.Version}})
 
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, termSignals...)
 	defer signal.Stop(sigs)
 
-	exited := make(chan error, 1)
 	readDone := make(chan struct{})
 	go func() { p.serverLoop(outR); close(readDone) }()
-	go func() { exited <- p.cmd.Wait() }()
 	clientDone := make(chan struct{})
 	go func() { p.clientLoop(stdin); childIn.Close(); close(clientDone) }()
 
@@ -141,10 +168,10 @@ func Run(ctx context.Context, o Options, argv []string, stdin io.Reader, stdout,
 		childIn.Close()
 		waitErr = p.shutdown(exited)
 	case s := <-sigs: // AC-5a
-		signalGroup(p.cmd, s)
+		stop(s)
 		waitErr = p.shutdown(exited)
 	case <-ctx.Done():
-		signalGroup(p.cmd, sigTerm)
+		stop(sigTerm)
 		waitErr = p.shutdown(exited)
 	}
 	// The child is gone. Let the reader drain what it already wrote, then make
@@ -153,9 +180,12 @@ func Run(ctx context.Context, o Options, argv []string, stdin io.Reader, stdout,
 	case <-readDone:
 	case <-time.After(500 * time.Millisecond):
 	}
-	signalGroup(p.cmd, sigKill)
+	stop(sigKill)
 	outR.Close()
 	code := exitCode(waitErr)
+	if o.Transport != nil && waitErr != nil { // not a process: any error is exit 1
+		code = 1
+	}
 	p.audit(audit.Record{Event: "stop", Detail: map[string]any{"exit_code": code}})
 	return code, nil
 }
@@ -166,13 +196,13 @@ func (p *Proxy) shutdown(exited <-chan error) error {
 		return err
 	case <-time.After(p.o.GracePeriod):
 	}
-	signalGroup(p.cmd, sigTerm)
+	p.stop(sigTerm)
 	select {
 	case err := <-exited:
 		return err
 	case <-time.After(p.o.GracePeriod):
 	}
-	signalGroup(p.cmd, sigKill)
+	p.stop(sigKill)
 	return <-exited
 }
 

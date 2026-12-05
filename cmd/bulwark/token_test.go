@@ -21,7 +21,7 @@ func TestLoadToken(t *testing.T) {
 		os.Chmod(p, mode)
 		return p
 	}
-	env := map[string]string{"SET": "tok-env-example", "EMPTY": ""}
+	env := map[string]string{"SET": "tok-env-example-1", "EMPTY": ""}
 	getenv := func(k string) string { return env[k] }
 	good := file("good", "tok-file-example\n", 0o600)
 	for name, c := range map[string]struct {
@@ -29,7 +29,7 @@ func TestLoadToken(t *testing.T) {
 		want string
 	}{
 		"none":     {config.Server{URL: "https://mcp.example.com/mcp"}, ""},
-		"env":      {config.Server{TokenEnv: "SET"}, "tok-env-example"},
+		"env":      {config.Server{TokenEnv: "SET"}, "tok-env-example-1"},
 		"file":     {config.Server{TokenFile: good}, "tok-file-example"},
 		"no token": {config.Server{Command: []string{"x"}}, ""},
 	} {
@@ -45,6 +45,7 @@ func TestLoadToken(t *testing.T) {
 		"empty file":  {TokenFile: file("empty", "\n", 0o600)},
 		"space":       {TokenFile: file("space", "two words\n", 0o600)},
 		"line breaks": {TokenFile: file("lines", "a\nb\n", 0o600)},
+		"short":       {TokenFile: file("short", "tok-15-chars-xx\n", 0o600)},
 	}
 	if runtime.GOOS != "windows" { // Unix permissions
 		bad["group-readable"] = config.Server{TokenFile: file("group", "tok-file-example", 0o640)}

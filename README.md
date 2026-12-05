@@ -189,7 +189,7 @@ servers:
 - **Names.** Tools and prompts are listed as `<server-id>__<name>` (for example `fs__read_file`), and a call is routed by that prefix. Server IDs use `A-Z a-z 0-9 . _ -`, must not contain `__`, must not start or end with `_`, and can't be `.`, `..` or end in `.observed`. Resource URIs are not renamed. A read goes to the one server that lists the URI or has a matching template. A URI that two servers claim is refused rather than guessed, so one server can't capture another's reads.
 - **Revision.** `serve` speaks MCP revision 2026-07-28 only. A 2025-11-25 client is refused with `-32022`; use `wrap` for those clients.
 - **Failures stay local.** A server that crashes is marked down: its tools leave the listings, and the others keep working. It is restarted after 1 s, 2 s and 4 s, at most `limits.restart_limit` times (default 3). Routing decisions go to their own audit stream, `audit/_gateway/`.
-- **Remote servers** (`url:`) are not supported yet and are refused at start.
+- **Remote servers** (`url:`, Streamable HTTP, revision 2026-07-28) are started by `serve` *(v0.2, unreleased)*: `https`, or `http` to a loopback IP only, with an optional bearer token from `token_env` or `token_file`. `wrap` stays stdio only.
 
 ### Containing a hijacked session: taint labels *(v0.2, unreleased)*
 

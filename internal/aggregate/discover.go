@@ -29,7 +29,8 @@ func (r *router) revisionOK(m *jsonrpc.Message) bool {
 }
 
 // probe sends Bulwark's own server/discover; a server that fails it is down
-// (AC-4: reason revision for -32022 or Method not found; AC-16).
+// (AC-4: reason revision for -32022 or Method not found; AC-16), and so is
+// one whose result doesn't offer Revision (spec 012 AC-15).
 func (r *router) probe(ctx context.Context, c *conn) {
 	m, err := c.call(ctx, r.o.Timeout, "server/discover", ownMeta)
 	reason := ""
@@ -41,6 +42,8 @@ func (r *router) probe(ctx context.Context, c *conn) {
 		if code := m.Root.Get("error").Get("code"); code != nil && (code.Num == "-32022" || code.Num == "-32601") {
 			reason = "revision"
 		}
+	case !offers(m.Root.Get("result").Get("supportedVersions")): // a 2025-11-25-only server (spec 012 AC-15)
+		reason = "revision"
 	}
 	c.mu.Lock()
 	c.alive = reason == ""
@@ -51,6 +54,19 @@ func (r *router) probe(ctx context.Context, c *conn) {
 	if reason != "" {
 		r.audit(audit.Record{Event: "server_down", Reason: reason, Detail: map[string]any{"server_id": c.id}})
 	}
+}
+
+// offers reports whether a supportedVersions array lists Revision.
+func offers(v *jsonrpc.Value) bool {
+	if v == nil || v.Kind != jsonrpc.Array {
+		return false
+	}
+	for _, e := range v.Elems {
+		if e.Kind == jsonrpc.String && e.Str == Revision {
+			return true
+		}
+	}
+	return false
 }
 
 // live returns the servers that are up, in configuration order.

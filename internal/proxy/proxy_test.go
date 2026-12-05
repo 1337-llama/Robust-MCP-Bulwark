@@ -275,3 +275,36 @@ func TestServerRequestTracking(t *testing.T) {
 		t.Error("a second response to the same server request was forwarded")
 	}
 }
+
+type recAudit struct{ recs []audit.Record }
+
+func (a *recAudit) Write(r audit.Record) error { a.recs = append(a.recs, r); return nil }
+func (*recAudit) MAC([]byte) string            { return "hmac-sha256:x" }
+
+// Verifies: FR-040 (spec 012 AC-16: a Transport replaces the child; url_digest in the start record; stdin EOF ends it)
+func TestTransport(t *testing.T) {
+	conn, a := &mcprev.Conn{}, &recAudit{}
+	o := Options{Mode: "warn", ServerID: "t", MaxMessage: 1 << 16, MaxDepth: 64, MaxOutstanding: 2, Conn: conn, Audit: a,
+		Chain: pipeline.Chain{pipeline.Revision{Conn: conn}}, GracePeriod: 200 * time.Millisecond, Digest: "sha256:u",
+		Transport: func(_ context.Context, in io.Reader, out io.Writer) error { // echoes each request's id as a result
+			sc := bufio.NewScanner(in)
+			for sc.Scan() {
+				m, _ := jsonrpc.Parse(sc.Bytes(), 64)
+				out.Write(append(jsonrpc.Serialize(&jsonrpc.Value{Kind: jsonrpc.Object, Members: []jsonrpc.Member{
+					{Name: "jsonrpc", Value: &jsonrpc.Value{Kind: jsonrpc.String, Str: "2.0"}}, {Name: "id", Value: m.ID},
+					{Name: "result", Value: &jsonrpc.Value{Kind: jsonrpc.Object}}}}), '\n'))
+			}
+			return nil
+		}}
+	var out bytes.Buffer
+	code, err := Run(context.Background(), o, nil, strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"tools/list","params":{`+meta+`}}`+"\n"), &out, io.Discard)
+	if err != nil || code != 0 {
+		t.Fatalf("code %d, err %v", code, err)
+	}
+	if !strings.Contains(out.String(), `"id":7`) {
+		t.Errorf("client got %q", out.String())
+	}
+	if len(a.recs) == 0 || a.recs[0].Detail["url_digest"] != "sha256:u" || a.recs[0].Detail["command_digest"] != nil {
+		t.Errorf("start record %+v", a.recs)
+	}
+}

@@ -51,6 +51,9 @@ func loadToken(id string, s config.Server, getenv func(string) string) (string, 
 	default:
 		return "", nil
 	}
+	if len(tok) < 16 { // it is masked as a byte pattern everywhere: a short one would match ordinary text
+		return "", fmt.Errorf("servers.%s: the token is shorter than 16 characters", id)
+	}
 	for _, r := range tok { // it goes into an Authorization header as is
 		if r <= ' ' || r > '~' {
 			return "", fmt.Errorf("servers.%s: the token must be printable ASCII with no spaces", id)

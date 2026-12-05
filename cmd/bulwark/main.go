@@ -177,7 +177,7 @@ func wrap(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	srv, err := newServer(ctx, cfg, id, effective, *stateDir, argv, digest, cfgDigest, stderr, &taint.Set{}, newBroker(cfg))
+	srv, err := newServer(ctx, cfg, id, effective, *stateDir, argv, digest, cfgDigest, stderr, &taint.Set{}, newBroker(cfg), "")
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -311,6 +311,9 @@ func tail(args []string, stdout, stderr io.Writer) int {
 // observedCommand records what was launched, for `tools diff --command` (spec 005 AC-9a).
 func observedCommand(argv []string, digest string) *registry.Command {
 	c := &registry.Command{Digest: digest, Argv: argv}
+	if len(argv) == 0 { // an HTTP server: the digest is its url_digest
+		return c
+	}
 	if p, err := exec.LookPath(argv[0]); err == nil {
 		c.Executable, _ = filepath.Abs(p)
 		if b, err := os.ReadFile(p); err == nil {

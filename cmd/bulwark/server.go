@@ -34,8 +34,10 @@ func (s *server) Close() { s.Audit.Close() }
 
 // newServer builds one server's gateway. tset and bk are the process's taint
 // set and approval broker (nil when broker.enabled is false), shared by every
-// server of a serve process (spec 010 AC-3, spec 011 AC-7).
-func newServer(ctx context.Context, cfg *config.Config, id, mode, stateDir string, argv []string, digest, cfgDigest string, stderr io.Writer, tset *taint.Set, bk *broker.Broker) (*server, error) {
+// server of a serve process (spec 010 AC-3, spec 011 AC-7). argv is nil and
+// digest is the url_digest for an HTTP server; token is its bearer token, kept
+// out of its audit records and redacted in what reaches the client (spec 012).
+func newServer(ctx context.Context, cfg *config.Config, id, mode, stateDir string, argv []string, digest, cfgDigest string, stderr io.Writer, tset *taint.Set, bk *broker.Broker, token string) (*server, error) {
 	baseline := cfg.Policy.BaselineAllow == nil || *cfg.Policy.BaselineAllow
 	engine, err := policy.Load(cfg.Policy.Dirs, baseline, cfg.Policy.EvalTimeout.Duration) // spec 006 AC-4: every mode
 	if err != nil {
@@ -45,6 +47,7 @@ func newServer(ctx context.Context, cfg *config.Config, id, mode, stateDir strin
 	if err != nil {
 		return nil, err
 	}
+	aw.Hide(token)
 	for _, w := range state.UnpinnedPackages(argv) { // spec 003 AC-5
 		fmt.Fprintln(stderr, "bulwark: warning: identity.unpinned_package:", w)
 		aw.Write(audit.Record{Event: "pin_event", ServerID: id, Reason: "identity.unpinned_package: " + w})
@@ -60,7 +63,7 @@ func newServer(ctx context.Context, cfg *config.Config, id, mode, stateDir strin
 		Event:     func(d map[string]any) { aw.Write(audit.Record{Event: "pin_event", ServerID: id, Detail: d}) },
 		Analyzers: set,
 		Observed:  &registry.ObservedStore{Path: filepath.Join(stateDir, "pins", id+".observed.json")}, // spec 005 AC-1
-		Command:   observedCommand(argv, digest),
+		Command:   observedCommand(argv, digest),                                                       // spec 005 AC-9a
 		MaxAge:    300 * time.Second, MinAge: 30 * time.Second, Timeout: cfg.Limits.GatewayRequestTimeout.Duration,
 	}
 	if sc, ok := cfg.Servers[id]; ok {
@@ -76,7 +79,7 @@ func newServer(ctx context.Context, cfg *config.Config, id, mode, stateDir strin
 		&pipeline.MRTR{Table: &mrtr.Table{Now: time.Now}, Enforce: cfg.MRTR.Mode == "enforce", // spec 006: before the pin check
 			Event: func(d map[string]any) { aw.Write(audit.Record{Event: "mrtr_input_required", ServerID: id, Detail: d}) }},
 		pins,
-		&pipeline.Secrets{Requests: cfg.Secrets.Requests, Results: cfg.Secrets.Results}, // spec 007: before the policy
+		&pipeline.Secrets{Requests: cfg.Secrets.Requests, Results: cfg.Secrets.Results, Token: token}, // spec 007: before the policy
 		pipeline.Inspect{Analyzers: set},
 		&pipeline.Policy{Engine: engine, Store: pins.Store, ServerID: id, CommandDigest: digest, Roles: cfg.Servers[id].ArgRoles, Observed: pins.Observed,
 			Taint: tset, Labels: cfg.Servers[id].Labels, Broker: bk},

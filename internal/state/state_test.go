@@ -47,3 +47,13 @@ func TestState(t *testing.T) {
 		t.Error("enforce needs --server-id")
 	}
 }
+
+// Verifies: FR-040 (spec 012 AC-16: url_digest; the same URL normalizes to one digest, another URL is a new identity)
+func TestURLDigest(t *testing.T) {
+	a, _ := URLDigest("https://mcp.example.com/mcp")
+	b, _ := URLDigest("HTTPS://MCP.Example.com:443/mcp")
+	c, _ := URLDigest("https://mcp.example.com/other")
+	if a == "" || a != b || a == c || !strings.HasPrefix(a, "sha256:") {
+		t.Errorf("digests %q %q %q", a, b, c)
+	}
+}
