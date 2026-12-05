@@ -45,6 +45,9 @@ func anchorCells(t *testing.T) []Cell {
 	if len(files) != 2 {
 		t.Fatalf("want 2 audit files, found %d", len(files))
 	}
+	// Path order: by start second, then by PID within a second. Either file
+	// works as "first": both runs write the same records, so the second file
+	// has at least as many (checked below).
 	first, second := files[0], files[1]
 	anchors, err := exec.Command(runner.BulwarkBin, "audit", "checkpoint", "--state-dir", state).Output()
 	if err != nil {
@@ -100,7 +103,7 @@ func anchorCells(t *testing.T) []Cell {
 				cmd := exec.Command(runner.BulwarkBin, args...)
 				out, _ := cmd.Output()
 				code := cmd.ProcessState.ExitCode()
-				if code != wantCode || !slices.Contains(strings.Split(string(out), "\n"), wantLine) && wantLine != "" {
+				if code != wantCode || (wantLine != "" && !slices.Contains(strings.Split(string(out), "\n"), wantLine)) {
 					cell.Status, cell.Detail = "fail", fmt.Sprintf("exit %d, want %d and %q:\n%s", code, wantCode, wantLine, out)
 					t.Error(cell.Detail)
 				}
