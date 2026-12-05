@@ -16,7 +16,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -31,16 +30,6 @@ import (
 )
 
 var version = "dev" // set with -ldflags at release
-
-var validID = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-
-// validServerID: the id becomes a path segment and a glob. "." and ".." would make
-// audit/<id> the state directory or its parent, and "<x>.observed" would make
-// pins/<id>.json the observation file of server <x> (in any case, since macOS
-// and Windows file systems ignore case).
-func validServerID(id string) bool {
-	return validID.MatchString(id) && id != "." && id != ".." && !strings.HasSuffix(strings.ToLower(id), ".observed")
-}
 
 const usage = `usage:
   bulwark wrap    [--server-id ID] [--mode learn|warn|enforce] [--config FILE] [--state-dir DIR] -- <command> [args...]
@@ -163,8 +152,8 @@ func wrap(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail("%v", err)
 	}
-	if *serverID != "" && !validServerID(*serverID) {
-		return fail("--server-id must match %s, not be . or .., and not end in .observed", validID)
+	if *serverID != "" && !state.ValidServerID(*serverID) {
+		return fail("--server-id must match %s, not be . or .., and not end in .observed", state.ValidID)
 	}
 	id, err := state.ServerID(*serverID, effective, digest)
 	if err != nil {
@@ -221,7 +210,7 @@ func verify(args []string, stdout, stderr io.Writer) int {
 	if fs.Parse(args) != nil {
 		return 2
 	}
-	if *serverID != "" && !validServerID(*serverID) { // it becomes a glob
+	if *serverID != "" && !state.ValidServerID(*serverID) { // it becomes a glob
 		fmt.Fprintln(stderr, "bulwark: audit: invalid --server-id")
 		return 2
 	}
@@ -264,7 +253,7 @@ func tail(args []string, stdout, stderr io.Writer) int {
 	if fs.Parse(args) != nil {
 		return 2
 	}
-	if *serverID != "" && !validServerID(*serverID) { // it becomes a glob
+	if *serverID != "" && !state.ValidServerID(*serverID) { // it becomes a glob
 		fmt.Fprintln(stderr, "bulwark: audit: invalid --server-id")
 		return 2
 	}

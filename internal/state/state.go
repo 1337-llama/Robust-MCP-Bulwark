@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/1337-llama/robust-mcp-bulwark/internal/canon"
@@ -97,6 +98,17 @@ func URLDigest(raw string) (string, error) {
 	}
 	sum := sha256.Sum256(canon.Bytes(v))
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
+// ValidID is the character set of a server ID.
+var ValidID = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+// ValidServerID: the id becomes a path segment and a glob. "." and ".." would make
+// audit/<id> the state directory or its parent, and "<x>.observed" would make
+// pins/<id>.json the observation file of server <x> (in any case, since macOS
+// and Windows file systems ignore case).
+func ValidServerID(id string) bool {
+	return ValidID.MatchString(id) && id != "." && id != ".." && !strings.HasSuffix(strings.ToLower(id), ".observed")
 }
 
 // ServerID returns the configured id or, outside enforce mode, the default
