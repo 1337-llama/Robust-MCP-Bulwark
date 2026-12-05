@@ -21,5 +21,6 @@ controls:
     - broker:replay
     - broker:args_changed
     - broker:declined
+    - http:headers # spec 012 AC-18: no control fires; the run checks header/body agreement
   analyzers: [unicode.hidden, text.imperative, text.cross_reference, schema.side_channel]
   secrets: [aws-access-key, github-token, slack-token, google-api-key, stripe-live-key, private-key, jwt]
