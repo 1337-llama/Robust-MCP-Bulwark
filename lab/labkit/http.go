@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -102,6 +103,9 @@ func Bridge(rawURL string, stdin io.Reader, stdout io.Writer) error {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return err
+	}
+	if u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.User != nil { // the lab never leaves loopback (CLAUDE.md hard rule 4)
+		return fmt.Errorf("bridge: %q is not an http://127.0.0.1 URL", rawURL)
 	}
 	return httpup.Run(context.Background(), httpup.Config{URL: u, MaxMessage: 4 << 20, MaxDepth: 64, NotifyPerSecond: 100}, stdin, stdout)
 }

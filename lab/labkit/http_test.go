@@ -20,7 +20,7 @@ import (
 )
 
 // Verifies: FR-002 (spec 012 AC-17: a lab server over HTTP on 127.0.0.1 with a port
-// file; the bridge passes L-02's rug pull through with no mismatch; a mismatch and a
+// file; the bridge goes to http://127.0.0.1 only and passes L-02's rug pull through with no mismatch; a mismatch and a
 // POSTed notification are recorded)
 func TestHTTPLab(t *testing.T) {
 	dir := t.TempDir()
@@ -44,6 +44,11 @@ func TestHTTPLab(t *testing.T) {
 		t.Fatal("no port file")
 	}
 	url := "http://127.0.0.1:" + port + "/mcp"
+	for _, bad := range []string{"https://127.0.0.1:" + port, "http://198.51.100.7:" + port, "http://localhost:" + port, "http://u@127.0.0.1:" + port} {
+		if err := labkit.Bridge(bad, strings.NewReader(""), io.Discard); err == nil {
+			t.Errorf("bridge accepted %s", bad)
+		}
+	}
 
 	cr, bw := io.Pipe()
 	br, cw := io.Pipe()
