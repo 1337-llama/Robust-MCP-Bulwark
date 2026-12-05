@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 )
 
 func events(t *testing.T, in string, max int) ([]string, int, error) {
@@ -46,6 +47,27 @@ func TestSSE(t *testing.T) {
 	if _, _, err := events(t, strings.Repeat("data: "+strings.Repeat("x", 40)+"\n", 3)+"\n", 64); !errors.Is(err, errLimit) {
 		t.Errorf("long event: %v", err)
 	}
+	r := &sseReader{r: bufio.NewReader(strings.NewReader(strings.Repeat(":\n", 50))), max: 64, maxTotal: 64} // comments alone count toward the whole response
+	if _, err := r.next(func() {}); !errors.Is(err, errTotal) {
+		t.Errorf("comments past the whole-response limit: %v", err)
+	}
+	// An event ended by a lone CR is delivered at once, without waiting for the next byte (a live stream may send none).
+	pr, pw := io.Pipe()
+	ch := make(chan string, 1)
+	go func() {
+		d, _ := (&sseReader{r: bufio.NewReader(pr), max: 64}).next(func() {})
+		ch <- string(d)
+	}()
+	pw.Write([]byte("data: x\r\r"))
+	select {
+	case d := <-ch:
+		if d != "x" {
+			t.Errorf("CR-ended event %q", d)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("a CR-ended event waited for another byte")
+	}
+	pw.Close()
 	if _, _, err := events(t, ": "+strings.Repeat("x", 100)+"\n", 64); !errors.Is(err, errLimit) {
 		t.Errorf("long comment: %v", err)
 	}

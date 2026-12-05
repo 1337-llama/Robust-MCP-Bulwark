@@ -6,18 +6,21 @@ import (
 	"errors"
 )
 
-// errLimit is a line, an event or a whole response over max_message_bytes (spec 012 AC-9).
-var errLimit = errors.New("limit")
+// errLimit is a line or an event over max_message_bytes, and errTotal a
+// whole response over it (spec 012 AC-9).
+var errLimit, errTotal = errors.New("limit"), errors.New("response size")
 
 // sseReader reads a text/event-stream (spec 012 AC-8): CR, LF and CRLF line
 // endings, comments, multi-line data joined with LF; event, id, retry and
 // unknown fields are ignored. An event not ended by a blank line before EOF
 // is discarded, as the SSE specification says.
 type sseReader struct {
-	r     *bufio.Reader
-	max   int
-	total int // bytes read, for the whole-response limit
-	begun bool
+	r        *bufio.Reader
+	max      int
+	maxTotal int // the whole-response limit; 0 for none (the listen stream)
+	total    int
+	begun    bool
+	afterCR  bool // the last line ended in CR: a following LF belongs to it
 }
 
 // line returns the next line without its ending.
@@ -28,15 +31,16 @@ func (s *sseReader) line() ([]byte, error) {
 		if err != nil {
 			return nil, err // a line without its ending is part of no event
 		}
-		s.total++
+		if s.total++; s.maxTotal > 0 && s.total > s.maxTotal {
+			return nil, errTotal
+		}
+		afterCR := s.afterCR
+		s.afterCR = c == '\r'
+		if c == '\n' && afterCR { // the LF of a CRLF, read now rather than waited for after the CR
+			continue
+		}
 		switch c {
-		case '\r':
-			if n, err := s.r.Peek(1); err == nil && n[0] == '\n' {
-				s.r.ReadByte()
-				s.total++
-			}
-			fallthrough
-		case '\n':
+		case '\r', '\n':
 			if !s.begun {
 				s.begun, b = true, bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))
 			}

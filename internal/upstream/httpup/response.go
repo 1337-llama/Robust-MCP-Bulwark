@@ -64,15 +64,18 @@ func (s *stream) handle(code int, ctype, encoding string, body io.Reader, onActi
 	switch {
 	case code/100 == 2 && media == "text/event-stream":
 		r := &sseReader{r: bufio.NewReader(body), max: s.max}
+		if !s.listen {
+			r.maxTotal = s.max
+		}
 		for {
 			data, err := r.next(onActivity)
 			switch {
 			case err == errLimit:
 				return limit("message size")
+			case err == errTotal:
+				return limit("response size")
 			case err != nil:
 				return status(code, fmt.Sprintf("upstream HTTP %d without the response", code))
-			case !s.listen && r.total > s.max:
-				return limit("response size")
 			}
 			done, f := s.message(data)
 			if f != nil || done {
