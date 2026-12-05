@@ -5,9 +5,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/1337-llama/robust-mcp-bulwark/internal/audit"
@@ -93,4 +95,104 @@ func syncFile(path string) error {
 	}
 	defer d.Close()
 	return d.Sync()
+}
+
+const anchorNote = "note: records after a file's newest anchor, and files created after it, are protected only by the chain (AR-6)"
+
+// readAnchors parses an anchor file (spec 013 AC-4), keeping only the lines
+// for serverID when it is set.
+func readAnchors(path, serverID string) ([]audit.Anchor, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	all, err := audit.ParseAnchors(f)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	var as []audit.Anchor
+	for _, a := range all {
+		if serverID == "" || strings.HasPrefix(a.Stream, serverID+"/") {
+			as = append(as, a)
+		}
+	}
+	return as, nil
+}
+
+// notAnchored marks a chain line whose file no anchor names (AC-6).
+func notAnchored(anchorFile string, anchors []audit.Anchor, path string) string {
+	if anchorFile == "" {
+		return ""
+	}
+	stream := filepath.Base(filepath.Dir(path)) + "/" + filepath.Base(path)
+	for _, a := range anchors {
+		if a.Stream == stream {
+			return ""
+		}
+	}
+	return " (not anchored)"
+}
+
+// checkAnchors prints one result per anchor (AC-5) and returns 3 if any is
+// not ANCHOR-OK. It opens audit/<id>/<file> under the state directory and
+// follows no symbolic link for the directory or the file (AC-8).
+func checkAnchors(stateDir string, anchors []audit.Anchor, stdout io.Writer) int {
+	code := 0
+	for _, a := range anchors {
+		s := termsafe.String(a.Stream) // already validated; safe anyway
+		n, total, ok, err := checkAnchor(stateDir, a)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			fmt.Fprintf(stdout, "MISSING %s\n", s)
+		case err != nil:
+			fmt.Fprintf(stdout, "MISSING %s: %s\n", s, termsafe.String(err.Error()))
+		case n < a.Records:
+			fmt.Fprintf(stdout, "TRUNCATED %s: %d records, anchor has %d\n", s, n, a.Records)
+		case !ok:
+			fmt.Fprintf(stdout, "MISMATCH %s: record %d differs from the anchor\n", s, a.Records)
+		default:
+			fmt.Fprintf(stdout, "ANCHOR-OK %s (%d anchored, %d total)\n", s, a.Records, total)
+			continue
+		}
+		code = 3
+	}
+	return code
+}
+
+var errNotRegular = errors.New("not a regular file")
+
+func checkAnchor(stateDir string, a audit.Anchor) (n, total int, ok bool, err error) {
+	id, name, _ := strings.Cut(a.Stream, "/")
+	dir := filepath.Join(stateDir, "audit", id)
+	path := filepath.Join(dir, name)
+	if di, err := os.Lstat(dir); err != nil || !di.IsDir() {
+		if err == nil {
+			err = errNotRegular // a symbolic link, or not a directory
+		}
+		return 0, 0, false, err
+	}
+	fi, err := os.Lstat(path)
+	if err == nil && !fi.Mode().IsRegular() {
+		err = errNotRegular
+	}
+	if err != nil {
+		return 0, 0, false, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	defer f.Close()
+	if oi, err := f.Stat(); err != nil || !os.SameFile(fi, oi) { // swapped since the Lstat
+		return 0, 0, false, errNotRegular
+	}
+	if n, ok, err = audit.Check(f, a); err != nil {
+		return 0, 0, false, err
+	}
+	if _, err = f.Seek(0, io.SeekStart); err != nil {
+		return 0, 0, false, err
+	}
+	total, _ = audit.Verify(f) // complete, chain-valid records; a break is on its BROKEN line
+	return n, total, ok, nil
 }
