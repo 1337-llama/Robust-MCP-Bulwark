@@ -159,7 +159,8 @@ func TestRunStreams(t *testing.T) {
 	out := r.run(t, srv.URL, func(c *Config) { c.Header, c.Idle = 200*time.Millisecond, 150*time.Millisecond },
 		call(1, "redirect"), call(2, "cancel"), call(3, "headers"), call(4, "idle"), call(6, "comments"),
 		`{"jsonrpc":"2.0","id":7,"method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true},`+m26+`}}`,
-		"sleep 50ms", `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}`)
+		"sleep 50ms", `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}`,
+		"sleep 400ms") // the listen stream closes on its own before stdin does
 	var r2 rig
 	out2 := r2.run(t, srv.URL, func(c *Config) { c.Request = 250 * time.Millisecond }, call(5, "total"))
 	select {
@@ -189,5 +190,32 @@ func TestRunStreams(t *testing.T) {
 		if !strings.Contains(r.recs(), rec) {
 			t.Errorf("no %s record: %s", rec, r.recs())
 		}
+	}
+}
+
+// Verifies: FR-040 (spec 012 AC-12: closing stdin ends an open listen stream,
+// so Run returns; a listen that fails before its acknowledgment is an
+// http.status failure, not http.listen_closed)
+func TestRunListenEnds(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		io.ReadAll(req.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Write([]byte("data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/subscriptions/acknowledged\",\"params\":{}}\n\n"))
+		w.(http.Flusher).Flush()
+		<-req.Context().Done() // held open until the gateway closes it
+	}))
+	defer srv.Close()
+	listen := `{"jsonrpc":"2.0","id":1,"method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true},` + m26 + `}}`
+	var r rig
+	start := time.Now()
+	out := r.run(t, srv.URL, nil, listen, "sleep 50ms")
+	if d := time.Since(start); d > 2*time.Second || strings.Contains(out, `"id":1`) || strings.Contains(r.recs(), "listen_closed") {
+		t.Errorf("after %v: %s %s", d, out, r.recs())
+	}
+	var r2 rig
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) })
+	out = r2.run(t, srv.URL, nil, listen, "sleep 100ms")
+	if !strings.Contains(out, `"message":"upstream HTTP 503"`) || r2.recs() != "http.status" {
+		t.Errorf("before the acknowledgment: %s %s", out, r2.recs())
 	}
 }

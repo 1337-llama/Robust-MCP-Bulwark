@@ -44,7 +44,7 @@ func Run(ctx context.Context, c Config, stdin io.Reader, stdout io.Writer) error
 	client := newClient(c)
 	var (
 		mu       sync.Mutex
-		inflight = map[string]context.CancelCauseFunc{}
+		inflight = map[string]*open{} // a pointer per request, so a reused ID can't delete another's
 		tools    = map[string][]Param{} // from the server's latest tools/list (AC-4)
 		wg       sync.WaitGroup
 	)
@@ -69,7 +69,7 @@ func Run(ctx context.Context, c Config, stdin io.Reader, stdout io.Writer) error
 				if id := m.Root.Get("params").Get("requestId"); id != nil {
 					mu.Lock()
 					if cancel := inflight[string(jsonrpc.Serialize(id))]; cancel != nil {
-						cancel(errCancelled) // closing the response stream is cancellation on this transport
+						cancel.cancel(errCancelled) // closing the response stream is cancellation on this transport
 					}
 					mu.Unlock()
 				}
@@ -77,8 +77,9 @@ func Run(ctx context.Context, c Config, stdin io.Reader, stdout io.Writer) error
 		case jsonrpc.Request:
 			key := string(jsonrpc.Serialize(m.ID))
 			rctx, cancel := context.WithCancelCause(ctx)
+			own := &open{cancel: cancel, listen: m.Method == "subscriptions/listen"}
 			mu.Lock()
-			inflight[key] = cancel
+			inflight[key] = own
 			snapshot := tools
 			mu.Unlock()
 			wg.Add(1)
@@ -97,14 +98,31 @@ func Run(ctx context.Context, c Config, stdin io.Reader, stdout io.Writer) error
 					mu.Unlock()
 				})
 				mu.Lock()
-				delete(inflight, key)
+				if inflight[key] == own {
+					delete(inflight, key)
+				}
 				mu.Unlock()
 				cancel(nil)
 			}()
 		}
 	}
+	// stdin closed. Other requests end on their own or by their timeouts, as
+	// a child's would within the proxy's grace period; a listen stream never
+	// does, so it is dropped and sends nothing more.
+	mu.Lock()
+	for _, o := range inflight {
+		if o.listen {
+			o.cancel(errCancelled)
+		}
+	}
+	mu.Unlock()
 	wg.Wait()
 	return nil
+}
+
+type open struct {
+	cancel context.CancelCauseFunc
+	listen bool
 }
 
 func newClient(c Config) *http.Client {
@@ -199,11 +217,13 @@ func post(ctx context.Context, cancelWith context.CancelCauseFunc, client *http.
 		timers = append(timers, idle)
 		activity = func() { idle.Reset(c.Idle) }
 	}
+	acked := false // a listen stream's first message is its acknowledgment
 	s := &stream{req: m, listen: listen, max: c.MaxMessage, depth: c.MaxDepth, perSecond: c.NotifyPerSecond, now: c.Now, audit: audit,
 		emit: func(b []byte) {
 			if context.Cause(ctx) == errCancelled {
 				return // a late message for a cancelled request is dropped (AC-7)
 			}
+			acked = true
 			if m.Method == "tools/list" {
 				b = filterListing(b, c.MaxDepth, learn, audit)
 			}
@@ -217,7 +237,7 @@ func post(ctx context.Context, cancelWith context.CancelCauseFunc, client *http.
 		timedOut("idle")
 	case cause == errRequestTimeout:
 		timedOut("request")
-	case listen && f.event == "http.status":
+	case listen && acked && f.event == "http.status": // AC-12: only after the acknowledgment
 		fail(jsonrpc.CodeInternal, "upstream HTTP listen stream closed", "http.listen_closed", map[string]any{"status": resp.StatusCode})
 	default:
 		s.end(f)
