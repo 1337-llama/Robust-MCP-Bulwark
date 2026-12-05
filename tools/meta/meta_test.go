@@ -89,27 +89,52 @@ func TestRepoPasses(t *testing.T) {
 	}
 }
 
-// Verifies: NFR-003 (AC-21 trace check)
-func TestInetSockets(t *testing.T) {
-	trace := `1232  execve("/tmp/x/bulwark", ["bulwark", "wrap"], 0x0 /* 9 vars */) = 0
-1233  execve("/tmp/x/bulwark-lab", ["bulwark-lab", "l01-notes"], 0x0 /* 9 vars */) = 0
-1234  socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0) = 3
-1238  socketpair(PF_INET, SOCK_STREAM, 0, [3, 4]) = -1
-[pid  1235] connect(3, {sa_family=AF_UNIX, sun_path="/x"}, 110) = 0
-1236  socket(AF_INET, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, IPPROTO_IP) = 5
-[pid  1237] socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP) = -1 EAFNOSUPPORT
+// Verifies: NFR-003, NFR-014 (spec 001 AC-21 trace check, replaced by spec 012 AC-21: internet sockets on loopback only, per program)
+func TestCheckTrace(t *testing.T) {
+	good := `100   execve("/t/suite.test", ["suite.test"], 0x0 /* 9 vars */) = 0
+100   clone3({flags=CLONE_VM|CLONE_VFORK, exit_signal=SIGCHLD, stack=0x1, stack_size=0x1}, 88 <unfinished ...>
+200   execve("/t/bulwark-lab", ["bulwark-lab", "--http", "l02-weather"], 0x0 /* 9 vars */ <unfinished ...>
+100   <... clone3 resumed>) = 200
+200   <... execve resumed>) = 0
+200   clone(child_stack=0x1, flags=CLONE_VM|CLONE_THREAD) = 201
+201   socket(AF_INET, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, IPPROTO_IP) = 3
+201   bind(3, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("127.0.0.1")}, 16) = 0
+201   listen(3, 4096) = 0
+100   vfork() = 300
+300   execve("/t/bulwark", ["bulwark", "serve"], 0x0 /* 9 vars */) = 0
+[pid   300] socket(AF_INET6, SOCK_STREAM|SOCK_CLOEXEC, IPPROTO_IP) = 4
+[pid   300] connect(4, {sa_family=AF_INET6, sin6_port=htons(40000), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "::1", &sin6_addr), sin6_scope_id=0}, 28) = -1 EINPROGRESS
+300   connect(5, {sa_family=AF_INET, sin_port=htons(40000), sin_addr=inet_addr("127.0.0.1")}, 16) = 0
+300   socket(AF_UNIX, SOCK_STREAM, 0) = 6
+300   connect(6, {sa_family=AF_UNIX, sun_path="/x"}, 110) = 0
+300   socketpair(AF_INET, SOCK_STREAM, 0, [3, 4]) = -1 EOPNOTSUPP
+300   sendto(7, "x", 1, 0, {sa_family=AF_NETLINK, nl_pid=0, nl_groups=00000000}, 12) = 1
+300   execve("/usr/bin/nope", ["nope"], 0x0) = -1 ENOENT (No such file or directory)
+300   socket(AF_INET, SOCK_DGRAM, IPPROTO_IP) = 8
 `
-	got := inetSockets(trace)
-	if len(got) != 3 || !strings.Contains(got[0], "PF_INET") || !strings.Contains(got[1], "AF_INET,") || !strings.Contains(got[2], "AF_INET6") {
-		t.Errorf("got %q", got)
+	if got := checkTrace(good); got != nil {
+		t.Errorf("loopback use flagged: %q", got)
 	}
-	if inetSockets("1 execve(\"/b/bulwark\", [], 0) = 0\n1 execve(\"/b/bulwark-lab\", [], 0) = 0\n1 socket(AF_UNIX, SOCK_STREAM, 0) = 3\n") != nil {
-		t.Error("AF_UNIX flagged")
+	for name, c := range map[string]struct{ line, want string }{
+		"other program":    {`100   socket(AF_INET, SOCK_STREAM, IPPROTO_IP) = 9`, "suite.test created an internet socket"},
+		"remote connect":   {`300   connect(5, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("198.51.100.7")}, 16) = 0`, "non-loopback"},
+		"remote v6":        {`[pid 300] connect(5, {sa_family=AF_INET6, sin6_port=htons(443), inet_pton(AF_INET6, "2001:db8::1", &sin6_addr)}, 28) = 0`, "non-loopback"},
+		"remote sendto":    {`200   sendto(5, "x", 1, 0, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("192.0.2.1")}, 16) = 1`, "non-loopback"},
+		"remote sendmsg":   {`200   sendmsg(5, {msg_name={sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("192.0.2.1")}, msg_namelen=16}, 0) = 1`, "non-loopback"},
+		"remote sendmmsg":  {`300   sendmmsg(3, [{msg_hdr={msg_name={sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("192.0.2.53")}, msg_namelen=16}, msg_len=29}], 1, 0) = 1`, "non-loopback"},
+		"unreadable inet":  {`300   connect(5, {sa_family=AF_INET, sin_port=htons(443), sin_addr=something_new(...)}, 16) = 0`, "non-loopback"},
+		"gateway binds":    {`300   bind(5, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("127.0.0.1")}, 16) = 0`, "bulwark bound"},
+		"gateway listens":  {`300   listen(5, 128) = 0`, "bulwark listened"},
+		"lab binds widely": {`201   bind(5, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("0.0.0.0")}, 16) = 0`, "bulwark-lab bound"},
+	} {
+		if got := strings.Join(checkTrace(good+c.line+"\n"), "\n"); !strings.Contains(got, c.want) {
+			t.Errorf("%s: %q", name, got)
+		}
 	}
-	if got := inetSockets("1 execve(\"/b/bulwark-lab\", [], 0) = 0\n"); len(got) != 1 || !strings.Contains(got[0], "gateway") {
+	if got := checkTrace("1 execve(\"/b/bulwark-lab\", [], 0) = 0\n"); len(got) != 1 || !strings.Contains(got[0], "gateway") {
 		t.Errorf("a trace without the gateway execve must fail: %v", got)
 	}
-	if inetSockets("1 socket(AF_UNIX, SOCK_STREAM, 0) = 3\n") == nil {
+	if checkTrace("1 socket(AF_UNIX, SOCK_STREAM, 0) = 3\n") == nil {
 		t.Error("a trace without the lab execve must fail")
 	}
 }
