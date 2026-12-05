@@ -34,7 +34,7 @@ var version = "dev" // set with -ldflags at release
 const usage = `usage:
   bulwark wrap    [--server-id ID] [--mode learn|warn|enforce] [--config FILE] [--state-dir DIR] -- <command> [args...]
   bulwark serve   [--config FILE] [--state-dir DIR]   (one gateway for every server with command:, 2026-07-28 only)
-  bulwark audit   verify  [--server-id ID | FILE...]
+  bulwark audit   verify  [--server-id ID | FILE...] [--anchor FILE]
   bulwark audit   tail    [--server-id ID] [--event TYPE] [--follow] [--json]
   bulwark audit   checkpoint [--server-id ID]   (keep the output where the agent can't write)
   bulwark tools   list    --server-id ID [--json]
@@ -207,6 +207,7 @@ func verify(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	serverID := fs.String("server-id", "", "verify this server's logs")
 	stateDir := fs.String("state-dir", defaultStateDir(), "state directory")
+	anchorFile := fs.String("anchor", "", "also check the files against this anchor file (spec 013)")
 	if fs.Parse(args) != nil {
 		return 2
 	}
@@ -214,11 +215,23 @@ func verify(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "bulwark: audit: invalid --server-id")
 		return 2
 	}
+	var anchors []audit.Anchor
+	if *anchorFile != "" {
+		if fs.NArg() != 0 {
+			fmt.Fprintln(stderr, "bulwark: audit: --anchor checks the state directory; it takes no FILE arguments")
+			return 2
+		}
+		var err error
+		if anchors, err = readAnchors(*anchorFile, *serverID); err != nil {
+			fmt.Fprintln(stderr, "bulwark: audit:", termsafe.String(err.Error()))
+			return 2
+		}
+	}
 	files := fs.Args()
 	if len(files) == 0 {
 		files = auditFiles(*stateDir, *serverID)
 	}
-	if len(files) == 0 {
+	if len(files) == 0 && len(anchors) == 0 { // with anchors, every file gone is MISSING
 		fmt.Fprintln(stderr, "bulwark: no audit files found")
 		return 1
 	}
@@ -232,13 +245,20 @@ func verify(args []string, stdout, stderr io.Writer) int {
 		n, err := audit.Verify(fh)
 		fh.Close()
 		if err != nil {
-			fmt.Fprintf(stdout, "BROKEN %s: %s\n", termsafe.String(f), termsafe.String(err.Error()))
+			fmt.Fprintf(stdout, "BROKEN %s: %s%s\n", termsafe.String(f), termsafe.String(err.Error()), notAnchored(*anchorFile, anchors, f))
 			code = 3
 			continue
 		}
-		fmt.Fprintf(stdout, "OK %s (%d records)\n", termsafe.String(f), n)
+		fmt.Fprintf(stdout, "OK %s (%d records)%s\n", termsafe.String(f), n, notAnchored(*anchorFile, anchors, f))
 	}
-	fmt.Fprintln(stdout, audit.Limit)
+	if *anchorFile == "" {
+		fmt.Fprintln(stdout, audit.Limit)
+		return code
+	}
+	if c := checkAnchors(*stateDir, anchors, stdout); c != 0 {
+		code = c
+	}
+	fmt.Fprintln(stdout, anchorNote)
 	return code
 }
 
