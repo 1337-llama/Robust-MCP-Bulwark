@@ -38,17 +38,77 @@ type Pins struct {
 	mu       sync.Mutex
 	mode     string
 	revision string
-	listen   *jsonrpc.Value            // id of the open subscriptions/listen stream with toolsListChanged (2026-07-28)
-	tools    map[string]*jsonrpc.Value // the latest listing's definitions, for re-deciding on a store change (AC-14a)
-	listing  registry.Listing          // the current listing, for the observation file
-	gw       Gateway                   // set by Attach; nil disables gateway-originated requests
-	view     view
-	discover bool                // Bulwark's own server/discover has been sent or was not needed (AC-15)
-	exclude  map[string][]string // last exclude_fields seen per tool (AC-3)
-	hidden   map[string]string   // tool name -> "" if callable, else the control that hid it (latest listing)
-	seen     map[string]bool     // names in the current (possibly paginated) listing
-	dup      map[string]bool     // names seen more than once in it
-	fresh    bool                // a tools/list request without a cursor started a new listing
+	gw       Gateway // set by Attach; nil disables gateway-originated requests
+	discover bool    // Bulwark's own server/discover has been sent or was not needed (AC-15)
+	state    map[*kind]*kindState
+}
+
+// kind is one pinned item kind (spec 014 plan.md): its listing, its key, and
+// the request it guards. Every kind goes through the same listing, view and
+// re-check code.
+type kind struct {
+	name       string // detail key and detail.kind: "tool"
+	list       string // listing method
+	array      string // result array of the listing
+	key        string // key member of each item
+	guarded    string // the request the visible items allow
+	listenFlag string // subscriptions/listen notification flag (2026-07-28)
+	changed    string // list_changed notification method
+	channel    string // analyzer channel
+	unknown    string // error message for a refused request, before the key
+	pins       func(*registry.File) map[string]*registry.Pin
+	observe    func(*registry.Observed, registry.Listing, time.Time)
+}
+
+var toolKind = &kind{
+	name: "tool", list: "tools/list", array: "tools", key: "name", guarded: "tools/call",
+	listenFlag: "toolsListChanged", changed: "notifications/tools/list_changed", channel: "CH-1", unknown: "Unknown tool: ",
+	pins:    func(f *registry.File) map[string]*registry.Pin { return f.Tools },
+	observe: func(o *registry.Observed, l registry.Listing, now time.Time) { o.ReplaceTools(l, now) },
+}
+
+// kinds in the order they are checked; spec 014 T3 and T4 add the others.
+var kinds = []*kind{toolKind}
+
+func kindByList(method string) *kind {
+	for _, k := range kinds {
+		if k.list == method {
+			return k
+		}
+	}
+	return nil
+}
+
+func kindByGuard(method string) *kind {
+	for _, k := range kinds {
+		if k.guarded == method {
+			return k
+		}
+	}
+	return nil
+}
+
+// kindState is what Pins knows about one kind (callers hold p.mu).
+type kindState struct {
+	listen  *jsonrpc.Value            // id of the open subscriptions/listen stream with this kind's flag (2026-07-28)
+	defs    map[string]*jsonrpc.Value // the latest listing's definitions, for re-deciding on a store change (AC-14a)
+	listing registry.Listing          // the current listing, for the observation file
+	view    view
+	exclude map[string][]string // last exclude_fields seen per item (AC-3)
+	hidden  map[string]string   // key -> "" if allowed, else the control that hid it (latest listing)
+	seen    map[string]bool     // keys in the current (possibly paginated) listing
+	dup     map[string]bool     // keys seen more than once in it
+	fresh   bool                // a listing request without a cursor started a new listing
+}
+
+func (p *Pins) st(k *kind) *kindState {
+	if p.state == nil {
+		p.state = map[*kind]*kindState{}
+	}
+	if p.state[k] == nil {
+		p.state[k] = &kindState{}
+	}
+	return p.state[k]
 }
 
 func (*Pins) Name() string { return "pins" }
@@ -58,9 +118,9 @@ func (p *Pins) Match(m *jsonrpc.Message, d Direction, s *Session) bool {
 	case d == ServerToClient && m.Kind == jsonrpc.Response && s.Method == "subscriptions/listen":
 		return true // the stream closed
 	case d == ServerToClient && m.Kind == jsonrpc.Response && m.Root.Get("result") != nil:
-		return s.Method == "tools/list" || s.Method == "server/discover" || s.Method == "initialize"
+		return kindByList(s.Method) != nil || s.Method == "server/discover" || s.Method == "initialize"
 	case d == ClientToServer && m.Kind == jsonrpc.Request:
-		return true // tools/call, tools/list, subscriptions/listen, and the first modern request (AC-15)
+		return true // guarded requests, listings, subscriptions/listen, and the first modern request (AC-15)
 	}
 	return false
 }
@@ -75,28 +135,32 @@ func (p *Pins) Handle(ctx context.Context, m *jsonrpc.Message, d Direction, s *S
 	p.mode, p.revision = s.Mode, s.Revision
 	switch {
 	case d == ClientToServer && m.Method == "subscriptions/listen":
-		if v := m.Root.Get("params").Get("notifications").Get("toolsListChanged"); v != nil && v.Kind == jsonrpc.Bool && v.Bool {
-			p.listen = m.ID
+		for _, k := range kinds {
+			if v := m.Root.Get("params").Get("notifications").Get(k.listenFlag); v != nil && v.Kind == jsonrpc.Bool && v.Bool {
+				p.st(k).listen = m.ID
+			}
 		}
 	case d == ServerToClient && s.Method == "subscriptions/listen":
-		if p.listen != nil && string(jsonrpc.Serialize(p.listen)) == string(jsonrpc.Serialize(m.ID)) {
-			p.listen = nil
+		for _, k := range kinds {
+			if st := p.st(k); st.listen != nil && string(jsonrpc.Serialize(st.listen)) == string(jsonrpc.Serialize(m.ID)) {
+				st.listen = nil
+			}
 		}
 	}
 	p.mu.Unlock()
 	if m.Method == "subscriptions/listen" || s.Method == "subscriptions/listen" {
 		return Forward, m, pre, preControls, nil
 	}
-	if d == ClientToServer && m.Method == "tools/list" {
+	if k := kindByList(m.Method); d == ClientToServer && k != nil {
 		if m.Root.Get("params").Get("cursor") == nil {
 			p.mu.Lock()
-			p.fresh = true
+			p.st(k).fresh = true
 			p.mu.Unlock()
 		}
 		return Forward, m, pre, preControls, nil
 	}
-	if d == ClientToServer && m.Method == "tools/call" {
-		v, r, f, c, err := p.call(ctx, m, s)
+	if k := kindByGuard(m.Method); d == ClientToServer && k != nil {
+		v, r, f, c, err := p.call(ctx, k, m, s)
 		return v, r, append(pre, f...), dedupe(append(preControls, c...)), err
 	}
 	if d == ClientToServer {
@@ -107,12 +171,10 @@ func (p *Pins) Handle(ctx context.Context, m *jsonrpc.Message, d Direction, s *S
 		return storeError(m, s, nil, nil, err)
 	}
 	commandChanged := f.CommandDigest != "" && f.CommandDigest != p.CommandDigest
-	switch {
-	case s.Method == "tools/list":
-		return p.list(m, s, f, commandChanged)
-	default:
-		return p.metadata(m, s, f, commandChanged)
+	if k := kindByList(s.Method); k != nil {
+		return p.list(k, m, s, f, commandChanged)
 	}
+	return p.metadata(m, s, f, commandChanged)
 }
 
 // analyze returns the high findings for the decision table and every finding,
@@ -160,9 +222,12 @@ func fromAnalyzer(f analyzers.Finding, prefix string) Finding {
 	return Finding{Analyzer: f.Analyzer, Rule: f.Rule, Severity: f.Severity.String(), Channel: f.Channel, Location: prefix + f.Location, Excerpt: f.Excerpt}
 }
 
+// listingNames returns the tool names of the current listing (the analyzers'
+// name index, spec 004).
 func (p *Pins) listingNames() []string {
-	names := make([]string, 0, len(p.seen))
-	for n := range p.seen {
+	seen := p.st(toolKind).seen
+	names := make([]string, 0, len(seen))
+	for n := range seen {
 		names = append(names, n)
 	}
 	slices.Sort(names)
@@ -188,105 +253,106 @@ func finding(rule, severity string) Finding {
 	return Finding{Analyzer: "pin", Rule: rule, Severity: severity}
 }
 
-// list handles one tools/list result page.
-func (p *Pins) list(m *jsonrpc.Message, s *Session, f *registry.File, commandChanged bool) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
+// list handles one listing result page of kind k.
+func (p *Pins) list(k *kind, m *jsonrpc.Message, s *Session, f *registry.File, commandChanged bool) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
 	result := m.Root.Get("result")
-	tools := result.Get("tools")
-	if tools == nil || tools.Kind != jsonrpc.Array { // a lenient client might still read tools out of it
+	items := result.Get(k.array)
+	if items == nil || items.Kind != jsonrpc.Array { // a lenient client might still read tools out of it
 		fs := []Finding{finding("pin.malformed_listing", "medium")}
 		if s.Mode == "enforce" {
 			if result == nil || result.Kind != jsonrpc.Object {
 				return Block, nil, fs, []string{"pin:unapproved"}, nil
 			}
-			fixed := replace(m, []string{"result"}, setMember(result, "tools", &jsonrpc.Value{Kind: jsonrpc.Array}))
+			fixed := replace(m, []string{"result"}, setMember(result, k.array, &jsonrpc.Value{Kind: jsonrpc.Array}))
 			return Modify, fixed, fs, []string{"pin:unapproved"}, nil
 		}
 		return Forward, m, fs, nil, nil
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.hidden == nil || p.fresh { // the first page of a new listing
-		p.hidden, p.tools, p.seen, p.dup, p.fresh = map[string]string{}, map[string]*jsonrpc.Value{}, map[string]bool{}, map[string]bool{}, false
-		p.view.listingTTL = 0
-		p.listing = registry.Listing{Items: map[string]*registry.ObservedItem{}}
+	st := p.st(k)
+	if st.hidden == nil || st.fresh { // the first page of a new listing
+		st.hidden, st.defs, st.seen, st.dup, st.fresh = map[string]string{}, map[string]*jsonrpc.Value{}, map[string]bool{}, map[string]bool{}, false
+		st.view.listingTTL = 0
+		st.listing = registry.Listing{Items: map[string]*registry.ObservedItem{}}
 	}
 	hint := normalizeTTL(result.Get("ttlMs"))
-	if hint > 0 && (p.view.listingTTL == 0 || hint < p.view.listingTTL) {
-		p.view.listingTTL = hint // AC-16: the smallest valid value across pages
+	if hint > 0 && (st.view.listingTTL == 0 || hint < st.view.listingTTL) {
+		st.view.listingTTL = hint // AC-16: the smallest valid value across pages
 	}
-	p.view.at, p.view.ttl, p.view.event = p.Now(), p.view.listingTTL, false
+	st.view.at, st.view.ttl, st.view.event = p.Now(), st.view.listingTTL, false
 	if s.Detail == nil {
 		s.Detail = map[string]any{}
 	}
 	s.Detail["ttlMs"], s.Detail["cacheScope"], s.Detail["ttl_hint_ms"] = raw(result.Get("ttlMs")), raw(result.Get("cacheScope")), hint // AC-18
-	for _, t := range tools.Elems {                                                                                                    // AC-1a, within and across pages
-		if n := t.Get("name"); n != nil && n.Kind == jsonrpc.String {
-			if p.seen[n.Str] {
-				p.dup[n.Str] = true
+	for _, t := range items.Elems {                                                                                                    // AC-1a, within and across pages
+		if n := t.Get(k.key); n != nil && n.Kind == jsonrpc.String {
+			if st.seen[n.Str] {
+				st.dup[n.Str] = true
 			}
-			p.seen[n.Str] = true
+			st.seen[n.Str] = true
 		}
 	}
-	dup := p.dup
+	dup := st.dup
 	actx := &analyzers.Context{Tools: p.listingNames()} // one name index per page
 	var findings []Finding
 	var controls []string
 	var kept []*jsonrpc.Value
 	var approvals []func(*registry.File)
 	var events []map[string]any
-	for _, t := range tools.Elems {
+	for _, t := range items.Elems {
 		name := ""
-		if n := t.Get("name"); n != nil && n.Kind == jsonrpc.String {
+		if n := t.Get(k.key); n != nil && n.Kind == jsonrpc.String {
 			name = n.Str
 		}
-		pin := f.Tools[name]
+		pin := k.pins(f)[name]
 		var exclude []string
 		if pin != nil {
 			exclude = pin.ExcludeFields
-			if old, ok := p.exclude[name]; ok && !slices.Equal(old, exclude) {
-				p.event(map[string]any{"tool": name, "change": "exclude_fields", "old": old, "new": exclude})
+			if old, ok := st.exclude[name]; ok && !slices.Equal(old, exclude) {
+				p.event(map[string]any{k.name: name, "change": "exclude_fields", "old": old, "new": exclude})
 			}
-			if p.exclude == nil {
-				p.exclude = map[string][]string{}
+			if st.exclude == nil {
+				st.exclude = map[string][]string{}
 			}
-			p.exclude[name] = slices.Clone(exclude)
+			st.exclude[name] = slices.Clone(exclude)
 		}
-		fp := registry.Tool(t, exclude)
+		fp := registry.Tool(t, exclude) // no exclude: the whole object (spec 014 AC-1)
 		actx.Self = name
-		high, af, obs := p.analyzeObs("CH-1", t, actx, fp, "/tools/"+escapePtr(name))
+		high, af, obs := p.analyzeObs(k.channel, t, actx, fp, "/"+k.array+"/"+escapePtr(name))
 		findings = append(findings, af...)
 		if name != "" {
-			p.listing.Names = append(p.listing.Names, name)
-			p.listing.Items[name] = &registry.ObservedItem{Fingerprint: fp, Snapshot: jsonrpc.Serialize(t), Findings: obs}
+			st.listing.Names = append(st.listing.Names, name)
+			st.listing.Items[name] = &registry.ObservedItem{Fingerprint: fp, Snapshot: jsonrpc.Serialize(t), Findings: obs}
 		}
 		dec := registry.Decide(s.Mode, registry.Item{Pin: pin, Fingerprint: fp, Duplicate: dup[name], CommandChanged: commandChanged, High: high})
 		for _, r := range dec.Findings {
-			findings = append(findings, Finding{Analyzer: "pin", Rule: r, Severity: "medium", Location: "/tools/" + name})
+			findings = append(findings, Finding{Analyzer: "pin", Rule: r, Severity: "medium", Location: "/" + k.array + "/" + name})
 		}
 		controls = append(controls, dec.Controls...)
 		if dec.Pin && name != "" { // a nameless tool is never pinned (and stays hidden in enforce)
 			snap := json.RawMessage(jsonrpc.Serialize(t))
-			approvals = append(approvals, func(f *registry.File) { registry.Approve(f, name, fp, snap, nil, p.Now()) })
-			events = append(events, map[string]any{"tool": name, "change": "approved", "fingerprint": fp})
+			approvals = append(approvals, func(f *registry.File) { registry.ApproveIn(k.pins(f), name, fp, snap, nil, p.Now()) })
+			events = append(events, map[string]any{k.name: name, "change": "approved", "fingerprint": fp})
 		}
 		if dec.Visible {
 			kept = append(kept, t)
 		}
-		p.hidden[name], p.tools[name] = "", t
+		st.hidden[name], st.defs[name] = "", t
 		if !dec.Visible {
-			p.hidden[name] = "pin:unapproved"
+			st.hidden[name] = "pin:unapproved"
 			if len(dec.Controls) > 0 {
-				p.hidden[name] = dec.Controls[0]
+				st.hidden[name] = dec.Controls[0]
 			}
 		}
 	}
-	for n := range dup { // later copies are hidden, and calls to the name are refused (AC-1a)
-		p.hidden[n] = "pin:duplicate_name"
+	for n := range dup { // later copies are hidden, and requests for the key are refused (AC-1a)
+		st.hidden[n] = "pin:duplicate_name"
 	}
-	if result.Get("nextCursor") == nil { // a complete listing replaces the observed tool set (spec 005 AC-1)
-		p.listing.Duplicate = dup
-		l := p.listing
-		findings = append(findings, p.observe(func(o *registry.Observed) { o.ReplaceTools(l, p.Now()) })...)
+	if result.Get("nextCursor") == nil { // a complete listing replaces the observed set (spec 005 AC-1)
+		st.listing.Duplicate = dup
+		l := st.listing
+		findings = append(findings, p.observe(func(o *registry.Observed) { k.observe(o, l, p.Now()) })...)
 	}
 	if len(approvals) > 0 {
 		if err := p.Store.Update(func(f *registry.File) error {
@@ -302,29 +368,29 @@ func (p *Pins) list(m *jsonrpc.Message, s *Session, f *registry.File, commandCha
 			p.event(e)
 		}
 	}
-	if len(kept) == len(tools.Elems) {
+	if len(kept) == len(items.Elems) {
 		return Forward, m, findings, dedupe(controls), nil
 	}
-	return Modify, replace(m, []string{"result", "tools"}, &jsonrpc.Value{Kind: jsonrpc.Array, Elems: kept}), findings, dedupe(controls), nil
+	return Modify, replace(m, []string{"result", k.array}, &jsonrpc.Value{Kind: jsonrpc.Array, Elems: kept}), findings, dedupe(controls), nil
 }
 
-// call blocks a tools/call to a tool that the latest listing did not make
-// callable (AC-12): hidden, unapproved, changed, rejected, duplicated or unknown.
-// A stale view is re-checked first (AC-17, AC-17a).
-func (p *Pins) call(ctx context.Context, m *jsonrpc.Message, s *Session) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
+// call blocks a guarded request (tools/call) for an item that the latest
+// listing did not allow (AC-12): hidden, unapproved, changed, rejected,
+// duplicated or unknown. A stale view is re-checked first (AC-17, AC-17a).
+func (p *Pins) call(ctx context.Context, k *kind, m *jsonrpc.Message, s *Session) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
 	if s.Mode != "enforce" {
 		return Forward, m, nil, nil, nil
 	}
 	name := ""
-	if n := m.Root.Get("params").Get("name"); n != nil && n.Kind == jsonrpc.String {
+	if n := m.Root.Get("params").Get(k.key); n != nil && n.Kind == jsonrpc.String {
 		name = n.Str
 	}
 	block := func(rule, control string) (Verdict, *jsonrpc.Message, []Finding, []string, error) {
-		reply, err := jsonrpc.Parse(jsonrpc.ErrorResponse(m.ID, -32602, "Unknown tool: "+name, nil), 8)
+		reply, err := jsonrpc.Parse(jsonrpc.ErrorResponse(m.ID, -32602, k.unknown+name, nil), 8)
 		return Block, reply, []Finding{finding(rule, "medium")}, []string{control}, err
 	}
 	p.mu.Lock()
-	stale, allowed := p.view.check(p.Now(), p.MaxAge, p.MinAge)
+	stale, allowed := p.st(k).view.check(p.Now(), p.MaxAge, p.MinAge)
 	gw := p.gw
 	p.mu.Unlock()
 	if stale {
@@ -334,15 +400,16 @@ func (p *Pins) call(ctx context.Context, m *jsonrpc.Message, s *Session) (Verdic
 		if gw == nil {
 			return block("pin.recheck_failed", "pin:recheck_failed") // no way to re-check: fail closed
 		}
-		if err := p.recheck(ctx, gw, m, s); err != nil {
+		if err := p.recheck(ctx, k, gw, m, s); err != nil {
 			p.mu.Lock() // stale again, possibly half-applied: retry on the event tier (1 s), not after min_age
-			p.view.event, p.view.lastEvent = true, p.Now()
+			st := p.st(k)
+			st.view.event, st.view.lastEvent = true, p.Now()
 			p.mu.Unlock()
 			return block("pin.recheck_failed", "pin:recheck_failed")
 		}
 	}
 	p.mu.Lock()
-	control, listed := p.hidden[name]
+	control, listed := p.st(k).hidden[name]
 	p.mu.Unlock()
 	if listed && control == "" {
 		return Forward, m, nil, nil, nil
@@ -357,8 +424,8 @@ func (p *Pins) call(ctx context.Context, m *jsonrpc.Message, s *Session) (Verdic
 	return block(rule, control)
 }
 
-// recheck fetches the whole tools/list itself (AC-15a–c) and applies it to the view.
-func (p *Pins) recheck(ctx context.Context, gw Gateway, trigger *jsonrpc.Message, s *Session) error {
+// recheck fetches the whole listing of kind k itself (AC-15a–c) and applies it to the view.
+func (p *Pins) recheck(ctx context.Context, k *kind, gw Gateway, trigger *jsonrpc.Message, s *Session) error {
 	ctx, cancel := context.WithTimeout(ctx, p.timeout()) // one deadline for the whole re-check (AC-15b)
 	defer cancel()
 	var pages []*jsonrpc.Message // fetched and checked in full before any is applied
@@ -374,12 +441,12 @@ func (p *Pins) recheck(ctx context.Context, gw Gateway, trigger *jsonrpc.Message
 		if meta := ownMeta(trigger, s); meta != nil {
 			members = append(members, jsonrpc.Member{Name: "_meta", Value: meta})
 		}
-		resp, err := p.request(ctx, gw, "tools/list", &jsonrpc.Value{Kind: jsonrpc.Object, Members: members})
+		resp, err := p.request(ctx, gw, k.list, &jsonrpc.Value{Kind: jsonrpc.Object, Members: members})
 		if err != nil {
 			return err
 		}
-		if tools := resp.Root.Get("result").Get("tools"); tools == nil || tools.Kind != jsonrpc.Array {
-			return errors.New("re-check: a page has no tools array")
+		if items := resp.Root.Get("result").Get(k.array); items == nil || items.Kind != jsonrpc.Array {
+			return errors.New("re-check: a page has no " + k.array + " array")
 		}
 		if total += len(jsonrpc.Serialize(resp.Root)); total > 16<<20 {
 			return errors.New("re-check: more than 16 MiB")
@@ -395,11 +462,11 @@ func (p *Pins) recheck(ctx context.Context, gw Gateway, trigger *jsonrpc.Message
 	}
 	commandChanged := f.CommandDigest != "" && f.CommandDigest != p.CommandDigest
 	p.mu.Lock()
-	p.fresh = true
+	p.st(k).fresh = true
 	p.mu.Unlock()
 	var controls []string
 	for _, resp := range pages {
-		_, _, _, cs, err := p.list(resp, &Session{Mode: s.Mode, Revision: s.Revision, Method: "tools/list"}, f, commandChanged)
+		_, _, _, cs, err := p.list(k, resp, &Session{Mode: s.Mode, Revision: s.Revision, Method: k.list}, f, commandChanged)
 		if err != nil {
 			return err
 		}
@@ -480,7 +547,7 @@ func (p *Pins) ownDiscover(ctx context.Context, m *jsonrpc.Message, s *Session) 
 // notifications/tools/list_changed (AC-16a; wired to RateLimit.OnListChanged).
 func (p *Pins) MarkStale() {
 	p.mu.Lock()
-	p.view.event = true
+	p.st(toolKind).view.event = true
 	p.mu.Unlock()
 }
 
@@ -684,16 +751,20 @@ func (p *Pins) Watch(ctx context.Context, gw Gateway, interval time.Duration) {
 			continue
 		}
 		last = id
-		p.MarkStale() // AC-16a: by event
-		if line := p.revealed(); line != nil {
+		p.mu.Lock()
+		for _, k := range kinds {
+			p.st(k).view.event = true // AC-16a: by event
+		}
+		p.mu.Unlock()
+		for _, line := range p.revealed() {
 			gw.Notify(line)
 		}
 	}
 }
 
-// revealed re-decides the hidden tools of the latest listing against the
-// store and returns the list_changed line to send, or nil.
-func (p *Pins) revealed() []byte {
+// revealed re-decides the hidden items of each kind's latest listing against
+// the store and returns the list_changed lines to send.
+func (p *Pins) revealed() [][]byte {
 	f, err := p.Store.Load()
 	if err != nil {
 		return nil // an unreadable store reveals nothing
@@ -701,31 +772,34 @@ func (p *Pins) revealed() []byte {
 	commandChanged := f.CommandDigest != "" && f.CommandDigest != p.CommandDigest
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	changed := false
+	var lines [][]byte
 	actx := &analyzers.Context{Tools: p.listingNames()}
-	for name, t := range p.tools {
-		if c := p.hidden[name]; c == "" || c == "pin:duplicate_name" {
-			continue
+	for _, k := range kinds {
+		st, changed := p.st(k), false
+		for name, t := range st.defs {
+			if c := st.hidden[name]; c == "" || c == "pin:duplicate_name" {
+				continue
+			}
+			pin := k.pins(f)[name]
+			var exclude []string
+			if pin != nil {
+				exclude = pin.ExcludeFields
+			}
+			fp := registry.Tool(t, exclude)
+			actx.Self = name
+			high, _ := p.analyze(k.channel, t, actx, fp, "")
+			if registry.Decide(p.mode, registry.Item{Pin: pin, Fingerprint: fp, CommandChanged: commandChanged, High: high}).Visible {
+				st.hidden[name], changed = "", true
+			}
 		}
-		pin := f.Tools[name]
-		var exclude []string
-		if pin != nil {
-			exclude = pin.ExcludeFields
-		}
-		fp := registry.Tool(t, exclude)
-		actx.Self = name
-		high, _ := p.analyze("CH-1", t, actx, fp, "")
-		if registry.Decide(p.mode, registry.Item{Pin: pin, Fingerprint: fp, CommandChanged: commandChanged, High: high}).Visible {
-			p.hidden[name], changed = "", true
+		switch {
+		case !changed:
+		case p.revision == "2026-07-28" && st.listen == nil:
+		case p.revision == "2026-07-28":
+			lines = append(lines, []byte(`{"jsonrpc":"2.0","method":"`+k.changed+`","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":`+string(jsonrpc.Serialize(st.listen))+`}}}`))
+		default:
+			lines = append(lines, []byte(`{"jsonrpc":"2.0","method":"`+k.changed+`"}`))
 		}
 	}
-	switch {
-	case !changed:
-		return nil
-	case p.revision == "2026-07-28" && p.listen == nil:
-		return nil
-	case p.revision == "2026-07-28":
-		return []byte(`{"jsonrpc":"2.0","method":"notifications/tools/list_changed","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":` + string(jsonrpc.Serialize(p.listen)) + `}}}`)
-	}
-	return []byte(`{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}`)
+	return lines
 }
