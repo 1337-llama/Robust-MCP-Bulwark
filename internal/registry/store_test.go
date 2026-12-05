@@ -75,6 +75,9 @@ func TestStoreV2(t *testing.T) {
 		f.ResourceTemplates["notes://{id}"] = &Pin{Fingerprint: "sha256:t", Status: "approved"}
 		return nil
 	})
+	if bak, err := os.ReadFile(s.Path + ".v1.bak"); err != nil || !strings.HasPrefix(string(bak), `{"schema_version":1,`) {
+		t.Errorf("no copy of the version 1 file: %q %v", bak, err)
+	}
 	b, _ := os.ReadFile(s.Path)
 	for _, want := range []string{`"schema_version": 2`, `"prompts": {`, `"resource_templates": {`, `"notes://{id}"`} {
 		if !strings.Contains(string(b), want) {
@@ -83,6 +86,10 @@ func TestStoreV2(t *testing.T) {
 	}
 	if f, err := s.Load(); err != nil || f.Prompts["summarize"].Fingerprint != "sha256:p" || f.ResourceTemplates["notes://{id}"].Status != "approved" || f.Tools["read"] == nil {
 		t.Fatalf("v2 round trip: %+v %v", f, err)
+	}
+	s.Update(func(f *File) error { f.ServerID = "fs2"; return nil })
+	if bak, _ := os.ReadFile(s.Path + ".v1.bak"); !strings.HasPrefix(string(bak), `{"schema_version":1,`) {
+		t.Error("a version 2 save must not touch the backup")
 	}
 	os.Remove(s.Path)
 	if f, err := s.Load(); err != nil || f.SchemaVersion != 2 || f.Prompts == nil || f.ResourceTemplates == nil {

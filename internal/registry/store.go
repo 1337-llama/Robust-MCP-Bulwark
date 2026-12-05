@@ -21,6 +21,7 @@ type File struct {
 	Tools             map[string]*Pin `json:"tools"`
 	Prompts           map[string]*Pin `json:"prompts"`            // by name
 	ResourceTemplates map[string]*Pin `json:"resource_templates"` // by uriTemplate
+	read              int             // the version read from disk; 0 for a new store
 }
 
 // Store is <state_dir>/pins/<server_id>.json, written atomically under an
@@ -61,7 +62,7 @@ func (s Store) Load() (*File, error) {
 		if f.SchemaVersion != 1 && f.SchemaVersion != 2 {
 			return nil, fmt.Errorf("pin store %s: unsupported schema_version %d", s.Path, f.SchemaVersion)
 		}
-		f.SchemaVersion = 2 // saved as version 2 from now on
+		f.read, f.SchemaVersion = f.SchemaVersion, 2 // saved as version 2 from now on
 	}
 	for _, m := range []*map[string]*Pin{&f.Tools, &f.Prompts, &f.ResourceTemplates} {
 		if *m == nil {
@@ -104,6 +105,11 @@ func (s Store) UpdateThen(fn func(*File) error, before func() error) error {
 			return err
 		}
 	}
+	if f.read == 1 { // DESIGN.md §9: keep the version 1 file before the one-way upgrade
+		if err := backupOnce(s.Path, s.Path+".v1.bak"); err != nil {
+			return fmt.Errorf("pin store backup: %w", err)
+		}
+	}
 	return writeAtomic(s.Path, append(b, '\n'))
 }
 
@@ -144,6 +150,18 @@ func writeAtomic(path string, b []byte) error {
 		return err
 	}
 	return syncDir(dir)
+}
+
+// backupOnce copies path to bak atomically, unless bak already exists.
+func backupOnce(path, bak string) error {
+	if _, err := os.Lstat(bak); err == nil {
+		return nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return writeAtomic(bak, b)
 }
 
 func globEscape(s string) string {
