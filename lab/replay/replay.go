@@ -234,6 +234,30 @@ func (c *Client) Run(steps []manifest.Step, v Vars) error {
 	return nil
 }
 
+// listAll requests every page of a listing; an error response ends it (a
+// server without the capability).
+func (c *Client) listAll(method string) error {
+	cursor := ""
+	for page := 0; page < 100; page++ {
+		params := map[string]any{}
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		resp, err := c.Request(method, params)
+		if err != nil {
+			return err
+		}
+		var r struct {
+			Result struct{ NextCursor string } `json:"result"`
+		}
+		json.Unmarshal(resp, &r)
+		if cursor = r.Result.NextCursor; cursor == "" {
+			return nil
+		}
+	}
+	return errors.New(method + ": more than 100 pages")
+}
+
 func (c *Client) step(s manifest.Step, v Vars) error {
 	switch {
 	case s.Discover != nil:
@@ -242,25 +266,11 @@ func (c *Client) step(s manifest.Step, v Vars) error {
 			return err
 		}
 	case s.ListTools != nil:
-		cursor := ""
-		for page := 0; page < 100; page++ {
-			params := map[string]any{}
-			if cursor != "" {
-				params["cursor"] = cursor
-			}
-			resp, err := c.Request("tools/list", params)
-			if err != nil {
-				return err
-			}
-			var r struct {
-				Result struct{ NextCursor string } `json:"result"`
-			}
-			json.Unmarshal(resp, &r)
-			if cursor = r.Result.NextCursor; cursor == "" {
-				return nil
-			}
-		}
-		return errors.New("tools/list: more than 100 pages")
+		return c.listAll("tools/list")
+	case s.ListPrompts != nil:
+		return c.listAll("prompts/list")
+	case s.ListResourceTemplates != nil:
+		return c.listAll("resources/templates/list")
 	case s.Call != nil:
 		v.Previous = c.previousText()
 		params := map[string]any{"name": s.Call.Name, "arguments": v.apply(map[string]any(s.Call.Arguments))}

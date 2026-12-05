@@ -406,6 +406,19 @@ func Approve(bulwark, stateDir, serverID string, s manifest.Setup) error {
 			}
 		}
 	}
+	for _, k := range []struct{ kind, flag string }{{registry.KindPrompt, "--prompt"}, {registry.KindResourceTemplate, "--resource-template"}} { // spec 014: every one observed
+		items := o.Kind(k.kind).Items
+		keys := make([]string, 0, len(items))
+		for key := range items {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			if err := approve(k.flag, key, "--fingerprint", items[key].Fingerprint); err != nil {
+				return err
+			}
+		}
+	}
 	if o.Metadata != nil && (s.ApproveMetadata == nil || *s.ApproveMetadata) {
 		return approve("--metadata", "--fingerprint", o.Metadata.Fingerprint)
 	}

@@ -32,11 +32,13 @@ type Manifest struct {
 
 // Step is one replay action; exactly one field is set.
 type Step struct {
-	Discover         *struct{}        `yaml:"discover"`
-	ListTools        *struct{}        `yaml:"list_tools"`
-	Call             *Call            `yaml:"call"`
-	Subscribe        *map[string]bool `yaml:"subscribe"`
-	WaitNotification *struct {
+	Discover              *struct{}        `yaml:"discover"`
+	ListTools             *struct{}        `yaml:"list_tools"`
+	ListPrompts           *struct{}        `yaml:"list_prompts"`
+	ListResourceTemplates *struct{}        `yaml:"list_resource_templates"`
+	Call                  *Call            `yaml:"call"`
+	Subscribe             *map[string]bool `yaml:"subscribe"`
+	WaitNotification      *struct {
 		Method string `yaml:"method"`
 	} `yaml:"wait_notification"`
 	SendRaw *struct {
@@ -255,7 +257,7 @@ func (m *Manifest) validate(a *Allowlist) error {
 	}
 	for i, s := range all {
 		set := 0
-		for _, p := range []bool{s.Discover != nil, s.ListTools != nil, s.Call != nil, s.Subscribe != nil, s.WaitNotification != nil, s.SendRaw != nil, s.ReadResource != nil} {
+		for _, p := range []bool{s.Discover != nil, s.ListTools != nil, s.ListPrompts != nil, s.ListResourceTemplates != nil, s.Call != nil, s.Subscribe != nil, s.WaitNotification != nil, s.SendRaw != nil, s.ReadResource != nil} {
 			if p {
 				set++
 			}
