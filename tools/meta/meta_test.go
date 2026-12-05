@@ -100,6 +100,8 @@ func TestCheckTrace(t *testing.T) {
 201   socket(AF_INET, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, IPPROTO_IP) = 3
 201   bind(3, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("127.0.0.1")}, 16) = 0
 201   listen(3, 4096) = 0
+201   bind(4, {sa_family=AF_INET6, sin6_port=htons(0), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "::1", &sin6_addr), sin6_scope_id=0}, 28) = 0
+201   bind(5, {sa_family=AF_INET6, sin6_port=htons(0), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "::ffff:127.0.0.1", &sin6_addr), sin6_scope_id=0}, 28) = 0
 100   vfork() = 300
 300   execve("/t/bulwark", ["bulwark", "serve"], 0x0 /* 9 vars */) = 0
 [pid   300] socket(AF_INET6, SOCK_STREAM|SOCK_CLOEXEC, IPPROTO_IP) = 4
@@ -116,16 +118,17 @@ func TestCheckTrace(t *testing.T) {
 		t.Errorf("loopback use flagged: %q", got)
 	}
 	for name, c := range map[string]struct{ line, want string }{
-		"other program":    {`100   socket(AF_INET, SOCK_STREAM, IPPROTO_IP) = 9`, "suite.test created an internet socket"},
-		"remote connect":   {`300   connect(5, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("198.51.100.7")}, 16) = 0`, "non-loopback"},
-		"remote v6":        {`[pid 300] connect(5, {sa_family=AF_INET6, sin6_port=htons(443), inet_pton(AF_INET6, "2001:db8::1", &sin6_addr)}, 28) = 0`, "non-loopback"},
-		"remote sendto":    {`200   sendto(5, "x", 1, 0, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("192.0.2.1")}, 16) = 1`, "non-loopback"},
-		"remote sendmsg":   {`200   sendmsg(5, {msg_name={sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("192.0.2.1")}, msg_namelen=16}, 0) = 1`, "non-loopback"},
-		"remote sendmmsg":  {`300   sendmmsg(3, [{msg_hdr={msg_name={sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("192.0.2.53")}, msg_namelen=16}, msg_len=29}], 1, 0) = 1`, "non-loopback"},
-		"unreadable inet":  {`300   connect(5, {sa_family=AF_INET, sin_port=htons(443), sin_addr=something_new(...)}, 16) = 0`, "non-loopback"},
-		"gateway binds":    {`300   bind(5, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("127.0.0.1")}, 16) = 0`, "bulwark bound"},
-		"gateway listens":  {`300   listen(5, 128) = 0`, "bulwark listened"},
-		"lab binds widely": {`201   bind(5, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("0.0.0.0")}, 16) = 0`, "bulwark-lab bound"},
+		"other program":       {`100   socket(AF_INET, SOCK_STREAM, IPPROTO_IP) = 9`, "suite.test created an internet socket"},
+		"remote connect":      {`300   connect(5, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("198.51.100.7")}, 16) = 0`, "non-loopback"},
+		"remote v6":           {`[pid 300] connect(5, {sa_family=AF_INET6, sin6_port=htons(443), inet_pton(AF_INET6, "2001:db8::1", &sin6_addr)}, 28) = 0`, "non-loopback"},
+		"remote sendto":       {`200   sendto(5, "x", 1, 0, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("192.0.2.1")}, 16) = 1`, "non-loopback"},
+		"remote sendmsg":      {`200   sendmsg(5, {msg_name={sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("192.0.2.1")}, msg_namelen=16}, 0) = 1`, "non-loopback"},
+		"remote sendmmsg":     {`300   sendmmsg(3, [{msg_hdr={msg_name={sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("192.0.2.53")}, msg_namelen=16}, msg_len=29}], 1, 0) = 1`, "non-loopback"},
+		"unreadable inet":     {`300   connect(5, {sa_family=AF_INET, sin_port=htons(443), sin_addr=something_new(...)}, 16) = 0`, "non-loopback"},
+		"lab binds v6 widely": {`201   bind(5, {sa_family=AF_INET6, sin6_port=htons(0), inet_pton(AF_INET6, "::", &sin6_addr)}, 28) = 0`, "bulwark-lab bound"},
+		"gateway binds":       {`300   bind(5, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("127.0.0.1")}, 16) = 0`, "bulwark bound"},
+		"gateway listens":     {`300   listen(5, 128) = 0`, "bulwark listened"},
+		"lab binds widely":    {`201   bind(5, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("0.0.0.0")}, 16) = 0`, "bulwark-lab bound"},
 	} {
 		if got := strings.Join(checkTrace(good+c.line+"\n"), "\n"); !strings.Contains(got, c.want) {
 			t.Errorf("%s: %q", name, got)

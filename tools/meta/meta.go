@@ -260,10 +260,26 @@ var (
 	inetAddr    = regexp.MustCompile(`sa_family=AF_INET6?\b[^}]*?(?:inet_addr\("([^"]*)"\)|inet_pton\(AF_INET6, "([^"]*)")`)
 )
 
+// loopbackBind reports whether every internet address in a bind is loopback:
+// 127.0.0.1, or ::1 and ::ffff:127.0.0.1, which Go's runtime binds once, at
+// port 0, to probe for IPv6 support before the first listen.
+func loopbackBind(call string) bool {
+	addrs := inetAddr.FindAllStringSubmatch(call, -1)
+	if len(addrs) == 0 {
+		return false
+	}
+	for _, a := range addrs {
+		if a[1] != "127.0.0.1" && a[2] != "::1" && a[2] != "::ffff:127.0.0.1" {
+			return false
+		}
+	}
+	return true
+}
+
 // checkTrace applies spec 012 AC-21 to `strace -f -e trace=%network,%process`
 // output: only bulwark and bulwark-lab processes create internet sockets;
 // every connect, and every sendto, sendmsg or sendmmsg with an address, goes to
-// 127.0.0.1 or ::1; only bulwark-lab binds or listens, and only on 127.0.0.1.
+// 127.0.0.1 or ::1; only bulwark-lab binds or listens, and only on loopback.
 // Each PID's program is what it, or the nearest ancestor, executed. AF_UNIX
 // and AF_NETLINK are allowed. A trace with no execve of bulwark-lab or of
 // bulwark proves nothing, so it fails too (spec 001 AC-21, spec 002 AC-32).
@@ -329,7 +345,7 @@ func checkTrace(trace string) []string {
 			bad = append(bad, who+" created an internet socket: "+line)
 		case (name == "connect" || name == "sendto" || name == "sendmsg" || name == "sendmmsg") && !loopback():
 			bad = append(bad, who+" sent to a non-loopback address: "+line)
-		case name == "bind" && strings.Contains(call, "sa_family=AF_INET") && (who != "bulwark-lab" || !strings.Contains(call, `inet_addr("127.0.0.1")`)):
+		case name == "bind" && strings.Contains(call, "sa_family=AF_INET") && (who != "bulwark-lab" || !loopbackBind(call)):
 			bad = append(bad, who+" bound an internet socket: "+line)
 		case name == "listen" && who != "bulwark-lab":
 			bad = append(bad, who+" listened: "+line)
