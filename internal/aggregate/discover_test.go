@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -153,12 +154,13 @@ func TestRevisionRefused(t *testing.T) {
 	}
 }
 
-// Verifies: FR-041 (spec 009 AC-5, AC-16 on startup: the synthesized discover)
+// Verifies: FR-041 (spec 009 AC-5, AC-16 on startup: the synthesized discover; spec 012 AC-15: a result without 2026-07-28 is down, reason revision)
 func TestDiscover(t *testing.T) {
 	ups := []Upstream{
 		fakeServer("b", discoverer(`{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{"listChanged":true},"experimental":{"x":{}},"logging":{}},"instructions":"Use b carefully.","ttlMs":60000,"cacheScope":"public"}`)),
 		fakeServer("a", discoverer(`{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"resources":{"subscribe":true},"completions":{},"prompts":{}},"instructions":"A notes.","ttlMs":5000,"cacheScope":"private"}`)),
 		fakeServer("old", discoverer("")), // Method not found: a pre-2026-07-28 server
+		fakeServer("only2025", discoverer(`{"resultType":"complete","supportedVersions":["2025-11-25"],"capabilities":{}}`)), // spec 012 AC-15
 		fakeServer("quiet", func(string, *jsonrpc.Value) string {
 			return `{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{},"ttlMs":1,"cacheScope":"public"}`
 		}),
@@ -185,13 +187,14 @@ func TestDiscover(t *testing.T) {
 	if info["name"] != "bulwark" || info["version"] != "1.2.3" {
 		t.Errorf("serverInfo %v", info)
 	}
-	down := ""
+	var downs []string
 	for _, x := range rec.recs {
 		if x.Event == "server_down" {
-			down += x.Detail["server_id"].(string) + ":" + x.Reason + " "
+			downs = append(downs, x.Detail["server_id"].(string)+":"+x.Reason)
 		}
 	}
-	if down != "old:revision " {
+	sort.Strings(downs) // the probes run at once
+	if down := strings.Join(downs, " "); down != "old:revision only2025:revision" {
 		t.Errorf("server_down records %q", down)
 	}
 }

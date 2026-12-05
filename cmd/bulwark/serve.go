@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 	"github.com/1337-llama/robust-mcp-bulwark/internal/proxy"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/state"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/taint"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/upstream/httpup"
 )
 
 // serveID is FR-041's rule: the first "__" in a tool name ends the server ID,
@@ -68,7 +70,8 @@ func (p *prefixed) Write(b []byte) (int, error) {
 	return len(b), err
 }
 
-// serve runs one gateway for every configured server with a command (spec 009).
+// serve runs one gateway for every configured server with a command or a url
+// (spec 009, spec 012).
 func serve(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -87,10 +90,7 @@ func serve(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	prepMode := "warn"
 	for _, id := range cfg.Order() {
 		s := cfg.Servers[id]
-		if s.URL != "" {
-			return fail("servers.%s: url: needs spec 012 (HTTP upstreams are not supported yet)", id)
-		}
-		if s.Command == nil {
+		if s.Command == nil && s.URL == "" {
 			continue // settings for wrap only
 		}
 		if !serveID(id) {
@@ -102,7 +102,18 @@ func serve(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		ids = append(ids, id)
 	}
 	if len(ids) == 0 {
-		return fail("%s: no server has command: (nothing to serve)", *cfgPath)
+		return fail("%s: no server has command: or url: (nothing to serve)", *cfgPath)
+	}
+	tokens := map[string]string{}
+	for _, id := range ids { // every token before any server starts (spec 012 AC-2)
+		if cfg.Servers[id].URL == "" {
+			continue
+		}
+		tok, err := loadToken(id, cfg.Servers[id], os.Getenv)
+		if err != nil {
+			return fail("%v", err)
+		}
+		tokens[id] = tok
 	}
 	warnings, err := state.Prepare(*stateDir, prepMode)
 	for _, w := range warnings {
@@ -142,17 +153,26 @@ func serve(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if mode == "" {
 			mode = "warn"
 		}
-		digest, err := state.CommandDigest(s.Command)
+		var digest string
+		if s.URL != "" {
+			digest, err = state.URLDigest(s.URL) // spec 012 AC-16
+		} else {
+			digest, err = state.CommandDigest(s.Command)
+		}
 		if err != nil {
 			return fail("servers.%s: %v", id, err)
 		}
-		srv, err := newServer(ctx, cfg, id, mode, *stateDir, s.Command, digest, cfgDigest, stderr, tset, bk)
+		srv, err := newServer(ctx, cfg, id, mode, *stateDir, s.Command, digest, cfgDigest, stderr, tset, bk, tokens[id])
 		if err != nil {
 			return fail("servers.%s: %v", id, err)
 		}
 		servers = append(servers, srv)
 		argv := s.Command
-		errs := &prefixed{w: stderr, p: []byte("[" + id + "] ")}
+		var errs io.Writer = &prefixed{w: stderr, p: []byte("[" + id + "] ")}
+		if s.URL != "" {
+			errs = &masked{w: errs, secret: []byte(tokens[id])} // spec 012 AC-14
+			srv.Options.Transport = httpTransport(cfg, id, tokens[id], srv.Audit)
+		}
 		ups = append(ups, aggregate.Upstream{ID: id, Run: func(ctx context.Context, in io.Reader, out io.Writer) (int, error) {
 			code, err := proxy.Run(ctx, srv.Options, argv, in, out, errs)
 			if err != nil {
@@ -172,4 +192,34 @@ func serve(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "bulwark:", err)
 	}
 	return code
+}
+
+// masked replaces a secret in each write with [REDACTED:upstream_token]
+// (spec 012 AC-14). Bulwark writes whole lines, so a secret is never split.
+type masked struct {
+	w      io.Writer
+	secret []byte
+}
+
+func (m *masked) Write(b []byte) (int, error) {
+	if len(m.secret) == 0 {
+		return m.w.Write(b)
+	}
+	if _, err := m.w.Write(bytes.ReplaceAll(b, m.secret, []byte("[REDACTED:upstream_token]"))); err != nil {
+		return 0, err
+	}
+	return len(b), nil
+}
+
+// httpTransport runs a url: server through httpup in place of a child process
+// (spec 012 plan).
+func httpTransport(cfg *config.Config, id, token string, aw *audit.Writer) func(context.Context, io.Reader, io.Writer) error {
+	s := cfg.Servers[id]
+	u, _ := url.Parse(s.URL) // validated by config.Load (AC-1)
+	c := httpup.Config{URL: u, Token: token,
+		Connect: s.HTTPConnectTimeout.Duration, Header: s.HTTPResponseHeaderTimeout.Duration,
+		Idle: s.HTTPIdleTimeout.Duration, Request: s.HTTPRequestTimeout.Duration,
+		MaxMessage: cfg.Limits.MaxMessageBytes, MaxDepth: cfg.Limits.MaxDepth, NotifyPerSecond: cfg.Limits.NotificationsPerSecond,
+		Audit: func(e string, d map[string]any) { aw.Write(audit.Record{Event: e, ServerID: id, Detail: d}) }}
+	return func(ctx context.Context, in io.Reader, out io.Writer) error { return httpup.Run(ctx, c, in, out) }
 }

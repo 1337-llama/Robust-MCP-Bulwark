@@ -101,3 +101,25 @@ func TestSyncWithinASecond(t *testing.T) {
 		t.Errorf("fsync not scheduled within 1 s (pending %v, synced %v)", pending, w.synced)
 	}
 }
+
+// Verifies: FR-040 (spec 012 AC-14: a hidden token never reaches the audit file, and the chain still verifies)
+func TestHide(t *testing.T) {
+	dir := t.TempDir()
+	w, err := Open(filepath.Join(dir, "a"), filepath.Join(dir, "k"), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := `canary-Tk<en>&"x`
+	w.Hide(tok)
+	w.Write(Record{Event: "stop", Reason: "echo " + tok, Detail: map[string]any{"k": tok}})
+	w.Write(Record{Event: "stop"})
+	w.Close()
+	files, _ := filepath.Glob(filepath.Join(dir, "a", "*.jsonl"))
+	b, _ := os.ReadFile(files[0])
+	if bytes.Contains(b, []byte("canary-Tk")) || !bytes.Contains(b, []byte("[REDACTED:upstream_token]")) {
+		t.Errorf("audit file %s", b)
+	}
+	if n, err := Verify(bytes.NewReader(b)); err != nil || n != 2 {
+		t.Errorf("verify: %d, %v", n, err)
+	}
+}

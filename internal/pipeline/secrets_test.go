@@ -99,3 +99,19 @@ func TestSecretsBlobOnlyOnResources(t *testing.T) {
 		t.Fatalf("%s", out)
 	}
 }
+
+// Verifies: FR-040 (spec 012 AC-14: the server's token is one more secret rule; an echo reaches the client redacted)
+func TestSecretsToken(t *testing.T) {
+	x := &Secrets{Requests: "deny", Results: "redact", Token: "canary-token-l10"}
+	res := `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo canary-token-l10 and canary-token-l10"}]}}`
+	r := sec(t, x, "warn", "tools/call", res, ServerToClient)
+	out := string(jsonrpc.Serialize(r.Msg.Root))
+	if r.Verdict != Modify || strings.Contains(out, "canary-token") || strings.Count(out, "[REDACTED:upstream_token]") != 2 || r.Controls[0] != "secrets:upstream_token" {
+		t.Fatalf("%v %v %s", r.Verdict, r.Controls, out)
+	}
+	for _, f := range r.Findings {
+		if strings.Contains(f.Excerpt, "canary-token") {
+			t.Errorf("excerpt %q", f.Excerpt)
+		}
+	}
+}

@@ -32,7 +32,7 @@ func TestBrokerWiring(t *testing.T) {
 		return -1
 	}
 	for _, id := range []string{"a", "b"} {
-		srv, err := newServer(context.Background(), cfg, id, "enforce", state, []string{"x"}, "sha256:d", "sha256:c", nil, tset, bk)
+		srv, err := newServer(context.Background(), cfg, id, "enforce", state, []string{"x"}, "sha256:d", "sha256:c", nil, tset, bk, "")
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -17,7 +17,7 @@ func TestServeConfig(t *testing.T) {
 	for name, c := range map[string]struct{ yaml, want string }{
 		"no command":     {"servers: {a: {mode: warn}}", "no server has command"},
 		"command + url":  {"servers: {a: {command: [x], url: \"https://mcp.example.com/mcp\"}}", "both command and url"},
-		"url":            {"servers: {a: {command: [x]}, b: {url: \"https://mcp.example.com/mcp\"}}", "url: needs spec 012"},
+		"url token":      {"servers: {a: {command: [x]}, b: {url: \"https://mcp.example.com/mcp\", token_file: /nonexistent/t}}", "servers.b.token_file"},
 		"double _":       {"servers: {a__b: {command: [x]}}", "a__b"},
 		"leading _":      {"servers: {_gw: {command: [x]}}", "_gw"},
 		"trailing _":     {"servers: {a_: {command: [x]}}", "a_"},

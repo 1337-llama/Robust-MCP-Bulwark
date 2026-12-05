@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/1337-llama/robust-mcp-bulwark/internal/canon"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
@@ -68,6 +70,27 @@ func CommandDigest(argv []string) (string, error) {
 		return "", err
 	}
 	b, _ := json.Marshal(map[string]any{"argv": argv, "executable": path, "executable_sha256": hex.EncodeToString(h.Sum(nil))})
+	v, err := jsonrpc.ParseValue(b, 8)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(canon.Bytes(v))
+	return "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
+// URLDigest is an HTTP server's identity, in place of CommandDigest (spec 012
+// AC-16): sha256 of the canonical JSON {"url": <normalized URL>}, where the
+// scheme and host are lowercased and a default port (80, 443) is dropped.
+func URLDigest(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	u.Scheme, u.Host = strings.ToLower(u.Scheme), strings.ToLower(u.Host)
+	if p := u.Port(); (u.Scheme == "https" && p == "443") || (u.Scheme == "http" && p == "80") {
+		u.Host = strings.TrimSuffix(u.Host, ":"+p)
+	}
+	b, _ := json.Marshal(map[string]any{"url": u.String()})
 	v, err := jsonrpc.ParseValue(b, 8)
 	if err != nil {
 		return "", err
