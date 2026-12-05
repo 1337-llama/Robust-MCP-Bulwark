@@ -4,7 +4,7 @@
 
 > A security gateway for AI agents. MCP Bulwark sits between an agent and its MCP tools. It pins and inspects tool definitions, enforces least-privilege policy on every tool call, redacts secrets, and keeps a tamper-evident audit trail. Every protection is proven by an attack test that runs in CI.
 
-**Status: v0.1.0-rc.1 released (pre-release).** All eight v0.1 specs are done: the attack suite, the audited proxy, pinning, analyzers, the `tools` CLI, policy, secret redaction, and the signed, reproducible release pipeline. This project follows a spec-driven process ([docs/WORKFLOW.md](docs/WORKFLOW.md)): idea → design → specs → build. The [design document](DESIGN.md), [decision records](docs/adr/), [design review](docs/reviews/design-review-1.md), and [specs](specs/README.md) are part of the project. Every spec was checked by an independent reviewer session before merge.
+**Status: v0.2.0.** v0.1's eight specs (the attack suite, the audited proxy, pinning, analyzers, the `tools` CLI, policy, secret redaction, and the signed, reproducible release pipeline) and v0.2's six (one gateway for several servers, taint tracking, the approval broker, Streamable HTTP upstreams, audit anchors, and prompt and template pinning) are done. This project follows a spec-driven process ([docs/WORKFLOW.md](docs/WORKFLOW.md)): idea → design → specs → build. The [design document](DESIGN.md), [decision records](docs/adr/), [design review](docs/reviews/design-review-1.md), and [specs](specs/README.md) are part of the project. Every spec was checked by an independent reviewer session before merge.
 
 ## The problem
 
@@ -70,12 +70,12 @@ These false-positive figures come from MCPTox's clean tools only. One known case
 
 ## Try it in 10 minutes
 
-No Go or Docker needed. The demo runs the eight attacks against harmless lab servers, first directly and then through Bulwark, prints the table above, and shows the rug pull that Bulwark caught. Everything runs locally.
+No Go or Docker needed. The demo runs the eight v0.1 attacks (L-01 to L-08) against harmless lab servers, first directly and then through Bulwark, prints those rows of the table above, and shows the rug pull that Bulwark caught. Everything runs locally.
 
 Download the Linux x86-64 demo archive and its signed checksums from a [release](https://github.com/1337-llama/Robust-MCP-Bulwark/releases) (other platforms are listed there; `gh` is the GitHub CLI):
 
 ```bash
-VERSION=v0.1.0-rc.1
+VERSION=v0.2.0
 ```
 
 <!-- download:begin -->
@@ -194,7 +194,7 @@ servers:
 - **Failures stay local.** A server that crashes is marked down: its tools leave the listings, and the others keep working. It is restarted after 1 s, 2 s and 4 s, at most `limits.restart_limit` times (default 3). Routing decisions go to their own audit stream, `audit/_gateway/`.
 - **Remote servers** (`url:`) are covered in the next section.
 
-### Remote servers over HTTP *(v0.2, unreleased)*
+### Remote servers over HTTP *(v0.2)*
 
 `serve` can also front a remote MCP server that speaks Streamable HTTP (revision 2026-07-28). Give it `url:` instead of `command:`. It gets the same pins, policy, mode and audit stream as a local server, and its identity is a hash of the URL, so a changed URL needs approving like a changed command.
 
@@ -215,7 +215,7 @@ servers:
 - **Timeouts.** `http_connect_timeout` (10 s), `http_response_header_timeout` (30 s), `http_idle_timeout` (60 s between events) and `http_request_timeout` (300 s per request); a `subscriptions/listen` stream has only the first two. `limits.max_message_bytes` and `limits.notifications_per_second` apply to every response and stream.
 - **Not supported:** OAuth (a static token only), servers that speak only 2025-11-25 (marked down at start), HTTP proxies (`HTTP_PROXY` and `HTTPS_PROXY` are ignored), redirects (never followed, so the token can't be sent elsewhere), and compressed responses.
 
-### Containing a hijacked session: taint labels *(v0.2, unreleased)*
+### Containing a hijacked session: taint labels *(v0.2)*
 
 The dangerous combination for an agent is private data, untrusted content and a way to send data out, all in one session (the "lethal trifecta"). You label your tools, and Bulwark tracks what the session has touched. Once it has read from a `private_source` *and* received any untrusted content, every `egress_sink` on a server in `enforce` mode is refused (`taint:trifecta`) for the rest of the process. That holds across servers: a note read from one server and a poisoned page from another lock the mail server's `send`. On a server in `warn` mode the call goes through and the control is recorded. This is the L-09 scenario in the suite.
 
@@ -242,7 +242,7 @@ servers:
 - **Labels:** `private_source` (returns your data), `untrusted_source` (returns content others control) and `egress_sink` (can send data out). Tools and prompts are labeled by name; resources by URI pattern, where `*` matches one path segment and a final `**` matches the rest. An item with no labels counts as `untrusted_source` and `egress_sink`, so it can be neither the way in nor the way out without the check seeing it. A resource URI that none of its server's patterns match is not private: Bulwark records `taint.unmatched_uri` and prints one warning per URI, so write patterns that cover all your private resources. `bulwark tools list` shows each tool's labels and warns about unlabeled ones.
 - **Policy:** the policy input gains `session.taint` and `tool.labels`, so a Rego rule can be stricter than the built-in check (see `examples/policies`).
 
-### Asking you first: the approval broker *(v0.2, unreleased)*
+### Asking you first: the approval broker *(v0.2)*
 
 A policy rule can say `ask` instead of `deny`. In v0.1 an `ask` was refused. Now Bulwark asks you instead. It answers the agent's call with an MCP input request (a form-mode elicitation, MCP revision 2026-07-28). Your client shows this message with an "Approve this call" checkbox:
 
@@ -273,7 +273,7 @@ broker:
 - **A client that auto-accepts elicitations approves every `ask` (AR-12).** Bulwark can sign the round trip, but it can't see whether a person answered it. Use a client that shows elicitations to you, and keep high-risk tools at `deny`.
 
 
-### Catching a truncated or rewritten log: anchors *(v0.2, unreleased)*
+### Catching a truncated or rewritten log: anchors *(v0.2)*
 
 The hash chain catches a record that was edited, inserted, deleted or moved. It can't catch a log whose tail was cut off, or one that was replaced wholesale by another valid chain, because nothing outside the file says how long it was. An anchor is that outside reference. Take a checkpoint now and then:
 
@@ -291,7 +291,7 @@ Each anchor line gets a result. `ANCHOR-OK` means the file still holds the ancho
 
 **Limits:** an anchor covers only the records up to it. Records written after a file's newest anchor, and files created after it, are protected only by the chain, so they can still be cut off or deleted unnoticed. Checkpoint often. Anchors are not signed: they work because the agent can't reach them, not because of cryptography.
 
-### Pinning prompts and resource templates *(v0.2, unreleased)*
+### Pinning prompts and resource templates *(v0.2)*
 
 v0.1 pinned tools only. v0.2 pins **prompts** (keyed by `name`) and **resource templates** (keyed by `uriTemplate`) the same way: each is fingerprinted as a whole object, the first one seen is unapproved, and a later change is `pin:changed`. In `enforce` mode a prompt or template that isn't approved, or has changed, is removed from its listing, a `prompts/get` for it gets "Unknown prompt", and a `resources/read` whose URI only a hidden template covers is refused. The L-12 scenario runs both attacks.
 

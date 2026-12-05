@@ -1,7 +1,7 @@
 # Security Policy
 
 ## Status
-Supported: the latest release, currently `v0.1.0-rc.1` (pre-release), and `main`. Fixes land on `main` and ship in the next release.
+Supported: the latest release, currently `v0.2.0`, and `main`. Fixes land on `main` and ship in the next release.
 
 ## Reporting a vulnerability
 Please **do not open a public issue.** Report vulnerabilities privately through GitHub: go to the **Security** tab of this repository and choose **Report a vulnerability**.
