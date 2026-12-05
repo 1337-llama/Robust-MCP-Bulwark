@@ -98,6 +98,7 @@ func TestSuite(t *testing.T) {
 			}
 		}
 	}
+	cells = append(cells, anchorCells(t)...)
 	Sort(cells)
 	out, _ := json.MarshalIndent(map[string]any{"header": map[string]string{"go": runtime.Version()}, "cells": cells}, "", "  ")
 	if p := os.Getenv("BULWARK_RESULTS"); p != "" {
