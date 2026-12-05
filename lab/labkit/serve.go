@@ -38,7 +38,11 @@ type nopCloser struct{ io.Writer }
 
 func (nopCloser) Close() error { return nil }
 
-// Run serves s over the given stdio streams until the client disconnects.
+// Run serves s over the given stdio streams until the client disconnects, or
+// over HTTP when HTTPPortFile is set (spec 012 AC-17).
 func Run(s *mcp.Server, stdin io.Reader, stdout io.Writer) error {
+	if HTTPPortFile != "" {
+		return runHTTP(s, stdin)
+	}
 	return s.Run(context.Background(), &mcp.IOTransport{Reader: io.NopCloser(stdin), Writer: nopCloser{stdout}})
 }
