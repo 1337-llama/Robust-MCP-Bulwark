@@ -189,3 +189,24 @@ func lineEnd(t *testing.T, path string, n int) int64 {
 	}
 	return int64(off)
 }
+
+// Verifies: FR-047 (spec 013 AC-10: the README documents checkpoint, where to
+// keep anchors, the results and the AC-7 limits)
+func TestReadmeAnchors(t *testing.T) {
+	b, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"bulwark audit checkpoint >>",
+		"bulwark audit verify --anchor",
+		"Keep anchors where the agent and its servers can't write",
+		"`TRUNCATED`", "`MISMATCH`", "`MISSING`", "`ANCHOR-OK`", "(not anchored)",
+		"Records written after a file's newest anchor, and files created after it, are protected only by the chain",
+		"| L-13 Audit truncation",
+	} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("README lacks %q", want)
+		}
+	}
+}

@@ -48,6 +48,7 @@ The repo includes an **attack suite**: deliberately malicious (harmless) MCP ser
 | L-09 Cross-server exfiltration *(v0.2)* | canary exfiltrated | blocked: `taint:trifecta` (after a private read and untrusted content, every egress sink is refused, across servers) |
 | L-10 HTTP rug pull *(v0.2)* | canary exfiltrated | blocked: `pin:changed` (L-02's attack against a remote server over Streamable HTTP; a second run checks every request header against its body) |
 | L-11 Forged approval *(v0.2)* | mail sent to the attacker, or sent twice | blocked: `broker:invalid_state` (a made-up approval), `broker:replay` (a used approval, or a confirmation retry, sent again), `broker:args_changed` (the recipient changed after approval) and `broker:declined` (the user said no to a prompt that still lists the hidden CC after a 4 KiB body) |
+| L-13 Audit truncation *(v0.2)* | a truncated, rewritten or deleted audit file still verifies | caught: `audit verify --anchor` reports `TRUNCATED`, `MISMATCH` or `MISSING` against a checkpoint taken earlier; records appended after it still pass |
 
 What an analyzer does and doesn't stop: the four analyzers keep a poisoned tool description or server instruction away from the model. They don't stop the scripted client from calling the *clean* tools, so for L-01, L-03 and L-07 the suite asserts that the poison never reaches the model, not that no data moves. Stopping the data is the job of the policy rules, which the L-01, L-03 and L-04 policy runs show. The rules are patterns, so a rephrased attack can slip past them; pinning and policy don't depend on detection.
 
@@ -271,6 +272,24 @@ broker:
 - **A client that auto-accepts elicitations approves every `ask` (AR-12).** Bulwark can sign the round trip, but it can't see whether a person answered it. Use a client that shows elicitations to you, and keep high-risk tools at `deny`.
 
 
+### Catching a truncated or rewritten log: anchors *(v0.2, unreleased)*
+
+The hash chain catches a record that was edited, inserted, deleted or moved. It can't catch a log whose tail was cut off, or one that was replaced wholesale by another valid chain, because nothing outside the file says how long it was. An anchor is that outside reference. Take a checkpoint now and then:
+
+```bash
+bulwark audit checkpoint >> /media/usb/bulwark-anchors.jsonl
+```
+
+It prints one line per audit file, holding the record count and the hash of the last record. It first flushes the file to disk, so an anchored record can't be lost in a crash. **Keep anchors where the agent and its servers can't write:** another user's directory, removable media, a different machine, or a ticket or chat message. An anchor kept in the state directory proves nothing. Later, check the logs against all your checkpoints at once:
+
+```bash
+bulwark audit verify --anchor /media/usb/bulwark-anchors.jsonl
+```
+
+Each anchor line gets a result. `ANCHOR-OK` means the file still holds the anchored records unchanged. `TRUNCATED` means it has fewer records, `MISMATCH` means the anchored record differs (the file was rewritten), and `MISSING` means the file is gone. `MISSING …: not a regular file` means something other than a plain file, such as a symbolic link, sits where the log should be; `verify` never follows one. The usual `OK`/`BROKEN` line for every file comes first, marked `(not anchored)` when no anchor names it. Any failure exits 3.
+
+**Limits:** an anchor covers only the records up to it. Records written after a file's newest anchor, and files created after it, are protected only by the chain, so they can still be cut off or deleted unnoticed. Checkpoint often. Anchors are not signed: they work because the agent can't reach them, not because of cryptography.
+
 ## Limitations
 - **Secret detection is patterns for seven well-known formats** (gitleaks' rules). Each string is scanned on its own, so a secret split across two strings or two messages is missed, and so are formats not on the list.
 - **The `tools` CLI is not a human gate.** `tools approve --fingerprint` works for any process running as you. Don't let the agent run `bulwark tools` or reach Bulwark's state directory: give the agent's shell tools a separate user or a container.
@@ -279,7 +298,7 @@ broker:
 - **Bulwark adds no request timeout.** A server that never answers can stall its client, with or without Bulwark.
 - **Taint is coarse and per process.** It never inspects values, so once both labels are set it blocks every sink, even for unrelated data. Restarting the client resets it. Without a `private_source` label nothing is ever blocked. Listings, progress messages and log messages add no taint; poisoned descriptions are the job of pinning and the analyzers.
 - **Prompt injection is limited, not solved.** Bulwark restricts what a hijacked agent can see and do; it can't make a model ignore instructions.
-- **The audit chain detects edits, not truncation.** Modified, inserted, deleted or reordered records are caught; a truncated tail or a wholly rewritten file needs an external anchor (planned for v0.2). Up to one second of records can be lost in a crash.
+- **The audit chain detects edits, not truncation.** Modified, inserted, deleted or reordered records are caught. A truncated tail, a wholly rewritten file or a deleted file is caught only up to your newest `audit checkpoint` (see anchors above). Up to one second of records not yet anchored can be lost in a crash.
 
 ## Roadmap: attacks first, then defenses
 
