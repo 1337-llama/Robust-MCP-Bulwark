@@ -286,7 +286,7 @@ It prints one line per audit file, holding the record count and the hash of the 
 bulwark audit verify --anchor /media/usb/bulwark-anchors.jsonl
 ```
 
-Each anchor line gets a result. `ANCHOR-OK` means the file still holds the anchored records unchanged. `TRUNCATED` means it has fewer records, `MISMATCH` means the anchored record differs (the file was rewritten), and `MISSING` means the file is gone. `MISSING …: not a regular file` means something other than a plain file, such as a symbolic link, sits where the log should be; `verify` never follows one. The usual `OK`/`BROKEN` line for every file comes first, marked `(not anchored)` when no anchor names it. Any failure exits 3.
+Each anchor line gets a result. `ANCHOR-OK` means the file still holds the anchored records unchanged. `TRUNCATED` means it has fewer valid records than anchored (cut off, or its chain breaks before the anchor), `MISMATCH` means the anchored record differs (the file was rewritten), and `MISSING` means the file is gone. `MISSING …: not a regular file` means something other than a plain file, such as a symbolic link, sits where the log should be; `verify` never follows one. The usual `OK`/`BROKEN` line for every file comes first, marked `(not anchored)` when no anchor names it. Any failure exits 3; an anchor file with a bad line exits 2 before anything is checked.
 
 **Limits:** an anchor covers only the records up to it. Records written after a file's newest anchor, and files created after it, are protected only by the chain, so they can still be cut off or deleted unnoticed. Checkpoint often. Anchors are not signed: they work because the agent can't reach them, not because of cryptography.
 
