@@ -94,6 +94,7 @@ func (s Store) UpdateThen(fn func(*File) error, before func() error) error {
 	if err := fn(f); err != nil {
 		return err
 	}
+	f.SchemaVersion = 2 // whatever fn did: a saved store is always version 2
 	b, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return err

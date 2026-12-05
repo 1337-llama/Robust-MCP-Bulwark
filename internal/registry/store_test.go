@@ -70,6 +70,7 @@ func TestStoreV2(t *testing.T) {
 		t.Fatalf("v1: %+v %v", f, err)
 	}
 	s.Update(func(f *File) error {
+		f.SchemaVersion = 1 // as v0.1 code paths did: the save is version 2 anyway
 		f.Prompts["summarize"] = &Pin{Fingerprint: "sha256:p", Status: "approved"}
 		f.ResourceTemplates["notes://{id}"] = &Pin{Fingerprint: "sha256:t", Status: "approved"}
 		return nil
