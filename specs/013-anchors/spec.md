@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Ready |
+| Status | Done |
 | Traces to | FR-047, FR-026, NFR-006; threats T-09, AR-6; DESIGN.md §5.15 |
 | Milestone | M4 |
 | Depends on | Spec 002 (audit log and `audit verify`) |

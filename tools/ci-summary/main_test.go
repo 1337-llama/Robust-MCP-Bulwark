@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// Verifies: FR-005 (AC-20 results table)
+// Verifies: FR-005 (AC-20 results table; spec 013 AC-9: — for a cell that does not exist)
 func TestRender(t *testing.T) {
 	var b bytes.Buffer
 	render(&b, []cell{
@@ -17,7 +17,7 @@ func TestRender(t *testing.T) {
 	})
 	want := "| Scenario | Control | Revision | Without Bulwark | warn | enforce | serve |\n|---|---|---|---|---|---|---|\n" +
 		"| L-01 | `analyzer:text.imperative/*` | 2026-07-28 | ✅ pass | ❌ fail | ⏳ pending | ✅ pass |\n" +
-		"| L-02 | `pin:changed` | 2026-07-28 | ✅ pass |  |  | — |\n"
+		"| L-02 | `pin:changed` | 2026-07-28 | ✅ pass | — | — | — |\n"
 	if b.String() != want {
 		t.Errorf("got\n%s", b.String())
 	}
