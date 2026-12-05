@@ -38,10 +38,10 @@ const usage = `usage:
   bulwark audit   tail    [--server-id ID] [--event TYPE] [--follow] [--json]
   bulwark audit   checkpoint [--server-id ID]   (keep the output where the agent can't write)
   bulwark tools   list    --server-id ID [--json]
-  bulwark tools   diff    --server-id ID [TOOL | --metadata | --command]
-  bulwark tools   approve --server-id ID (TOOL | --metadata | --command) [--fingerprint sha256:...]
+  bulwark tools   diff    --server-id ID [TOOL | --prompt NAME | --resource-template URI_TEMPLATE | --metadata | --command]
+  bulwark tools   approve --server-id ID (TOOL | --prompt NAME | --resource-template URI_TEMPLATE | --metadata | --command) [--fingerprint sha256:...]
   bulwark tools   approve --server-id ID --all --fingerprints FILE
-  bulwark tools   reject  --server-id ID (TOOL | --metadata)
+  bulwark tools   reject  --server-id ID (TOOL | --prompt NAME | --resource-template URI_TEMPLATE | --metadata)
   bulwark policy  test    [--policy-dir DIR]... [--input FILE] [--no-baseline]
   bulwark version
 
