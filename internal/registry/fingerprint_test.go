@@ -2,6 +2,7 @@ package registry
 
 import (
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
@@ -120,5 +121,33 @@ func TestWithoutPointer(t *testing.T) {
 		if got := string(jsonrpc.Serialize(without(val(t, doc), c.ptr))); got != c.want {
 			t.Errorf("%q: got %s want %s", c.ptr, got, c.want)
 		}
+	}
+}
+
+// Verifies: FR-048 (spec 014 AC-1: a prompt or template is fingerprinted as
+// the whole object, in RFC 8785 form)
+func TestItemFingerprint(t *testing.T) {
+	parse := func(s string) *jsonrpc.Value {
+		v, err := jsonrpc.ParseValue([]byte(s), 16)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	a := Whole(parse(`{"name":"summarize","description":"Sum up","arguments":[{"name":"text"}]}`))
+	if a != Whole(parse(`{ "arguments":[{"name":"text"}], "description":"Sum up", "name":"summarize" }`)) {
+		t.Error("member order and whitespace must not matter")
+	}
+	for _, other := range []string{
+		`{"name":"summarize","description":"Sum up!","arguments":[{"name":"text"}]}`,
+		`{"name":"summarize","description":"Sum up","arguments":[{"name":"text","required":true}]}`,
+		`{"name":"summarize","description":"Sum up","arguments":[{"name":"text"}],"_meta":{}}`,
+	} {
+		if Whole(parse(other)) == a {
+			t.Errorf("every field counts: %s", other)
+		}
+	}
+	if !strings.HasPrefix(a, "sha256:") || len(a) != 71 {
+		t.Errorf("format %s", a)
 	}
 }
