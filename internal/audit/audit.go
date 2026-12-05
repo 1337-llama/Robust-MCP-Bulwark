@@ -252,32 +252,48 @@ const Limit = "note: a truncated tail or a wholly rewritten file cannot be detec
 // Verify recomputes the chain of one file. It returns the number of records,
 // or an *ErrBroken naming the first bad record.
 func Verify(r io.Reader) (int, error) {
-	sc := bufio.NewScanner(r)
-	sc.Buffer(nil, 16<<20)
+	n, _, err := walk(r, 0)
+	if err == nil && n == 0 {
+		return 0, errors.New("empty audit file")
+	}
+	return n, err
+}
+
+// walk checks the chain record by record, up to limit records (0: all), and
+// returns how many verified and the last one's hash. Only newline-terminated
+// lines count: a final line without one is a record still being written and
+// is ignored (spec 013 AC-2), so Verify and Head agree on the count.
+func walk(r io.Reader, limit int) (int, string, error) {
+	br := bufio.NewReaderSize(r, 64<<10)
 	prev, n := Genesis, 0
-	for sc.Scan() {
+	for limit == 0 || n < limit {
+		line, err := br.ReadBytes('\n')
+		if err == io.EOF {
+			break // nothing, or a partial last line
+		}
+		if err != nil {
+			return n, prev, err
+		}
+		line = line[:len(line)-1]
+		if len(line) > 16<<20 {
+			return n, prev, &ErrBroken{n + 1, "record longer than 16 MiB"}
+		}
 		n++
 		var rec Record
-		if err := json.Unmarshal(sc.Bytes(), &rec); err != nil {
-			return n - 1, &ErrBroken{n, "not a valid record"}
+		if err := json.Unmarshal(line, &rec); err != nil {
+			return n - 1, prev, &ErrBroken{n, "not a valid record"}
 		}
 		if rec.Seq != n {
-			return n - 1, &ErrBroken{n, fmt.Sprintf("seq %d, want %d (record inserted, deleted or reordered)", rec.Seq, n)}
+			return n - 1, prev, &ErrBroken{n, fmt.Sprintf("seq %d, want %d (record inserted, deleted or reordered)", rec.Seq, n)}
 		}
 		if rec.PrevHash != prev {
-			return n - 1, &ErrBroken{n, "prev_hash does not match the previous record"}
+			return n - 1, prev, &ErrBroken{n, "prev_hash does not match the previous record"}
 		}
-		h, err := hashOf(sc.Bytes())
+		h, err := hashOf(line)
 		if err != nil || h != rec.Hash {
-			return n - 1, &ErrBroken{n, "hash mismatch (record modified)"}
+			return n - 1, prev, &ErrBroken{n, "hash mismatch (record modified)"}
 		}
 		prev = rec.Hash
 	}
-	if err := sc.Err(); err != nil {
-		return n, err
-	}
-	if n == 0 {
-		return 0, errors.New("empty audit file")
-	}
-	return n, nil
+	return n, prev, nil
 }
