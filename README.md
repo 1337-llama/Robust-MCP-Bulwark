@@ -209,7 +209,7 @@ servers:
 ```
 
 - **URLs.** `https`, or `http` to an IP literal in `127.0.0.0/8` or `::1` (not the name `localhost`). No user info or fragment in the URL.
-- **Token.** `token_env` (an environment variable) or `token_file` (a file only you can read), at least 16 characters, sent as `Authorization: Bearer` to that URL only. A response that echoes it reaches the client as `[REDACTED:upstream_token]`, and it never appears in the audit log or on stderr. A missing or unreadable token stops `serve` before any server starts.
+- **Token.** `token_env` (an environment variable) or `token_file` (a file only you can read), at least 16 characters, sent as `Authorization: Bearer` to that URL only. A response that echoes it reaches the client as `[REDACTED:upstream_token]`, and Bulwark replaces it in the audit log and on stderr. That masking matches the exact token; a server that returns it transformed (Base64, split up) isn't caught. A missing or unreadable token stops `serve` before any server starts.
 - **Timeouts.** `http_connect_timeout` (10 s), `http_response_header_timeout` (30 s), `http_idle_timeout` (60 s between events) and `http_request_timeout` (300 s per request); a `subscriptions/listen` stream has only the first two. `limits.max_message_bytes` and `limits.notifications_per_second` apply to every response and stream.
 - **Not supported:** OAuth (a static token only), servers that speak only 2025-11-25 (marked down at start), HTTP proxies (`HTTP_PROXY` and `HTTPS_PROXY` are ignored), redirects (never followed, so the token can't be sent elsewhere), and compressed responses.
 
