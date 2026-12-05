@@ -38,7 +38,10 @@ func Head(r io.Reader) (int, string, error) {
 		return n, "", err
 	}
 	if n == 0 {
-		return 0, "", errors.New("empty audit file")
+		return 0, "", ErrEmpty
 	}
 	return n, head, nil
 }
+
+// ErrEmpty: the file holds no complete record.
+var ErrEmpty = errors.New("empty audit file")

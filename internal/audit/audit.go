@@ -254,7 +254,7 @@ const Limit = "note: a truncated tail or a wholly rewritten file cannot be detec
 func Verify(r io.Reader) (int, error) {
 	n, _, err := walk(r, 0)
 	if err == nil && n == 0 {
-		return 0, errors.New("empty audit file")
+		return 0, ErrEmpty
 	}
 	return n, err
 }
