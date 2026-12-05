@@ -44,7 +44,7 @@ func Run(ctx context.Context, c Config, stdin io.Reader, stdout io.Writer) error
 	client := newClient(c)
 	var (
 		mu       sync.Mutex
-		inflight = map[string]*open{} // a pointer per request, so a reused ID can't delete another's
+		inflight = map[string]*open{}   // a pointer per request, so a reused ID can't delete another's
 		tools    = map[string][]Param{} // from the server's latest tools/list (AC-4)
 		wg       sync.WaitGroup
 	)
