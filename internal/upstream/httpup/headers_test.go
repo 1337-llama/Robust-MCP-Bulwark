@@ -115,6 +115,11 @@ func TestHeaders(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	for _, body := range []string{`{"jsonrpc":"2.0","id":1,"method":"tools/cällt","params":{}}`, `{"jsonrpc":"2.0","id":1,"method":"x","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28 x"}}}`} {
+		if _, err := Headers([]byte(body), nil); err == nil {
+			t.Errorf("%s: a method or version outside visible ASCII was accepted", body)
+		}
+	}
 	if _, err := Headers([]byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{`+meta+`,"name":"execute_sql","arguments":{"opt":{"limit":9007199254740991}}}}`), tools); err != nil {
 		t.Errorf("2^53-1 refused: %v", err)
 	}

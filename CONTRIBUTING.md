@@ -28,4 +28,5 @@ By contributing, you agree that your contributions are licensed under the [Apach
 - Write and tune `internal/analyzers/rules.yaml` against the **tuning half** of the corpora only: servers with `sha256(server)[0] & 1 == 0`. The local corpus report lists that half's misses in `tuning_missed`. Never read held-out items to write a rule. CI reports only the held-out half.
 - Never change a lab `payload.txt` and `rules.yaml` in the same PR (the `meta frozen` check). Payloads are frozen public examples, not targets.
 - If a change moves any held-out count in the wrong direction, CI fails. Change `testdata/corpora/baseline.json` only with a `baseline-change: <reason>` line in the PR body or a commit message.
+- To run the tests as CI does: `go test -skip '^TestLatencyGate$' ./...`, then the latency gate on its own, so nothing else shares its CPU: `go test -count=1 -run '^TestLatencyGate$' ./internal/pipeline`.
 - To run the corpus locally: `go run ./tools/corpus download && go run ./tools/corpus mcptox -src testdata/corpora/.cache/download && BULWARK_CORPUS=1 go test -run TestCorpus ./internal/analyzers`.
