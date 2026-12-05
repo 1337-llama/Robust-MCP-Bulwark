@@ -110,6 +110,8 @@ jobs:
         run: go test -run '^$' -fuzz FuzzCheck -fuzztime 30s ./internal/broker
       - name: Fuzz the HTTP header encoding for 30 s (spec 012 AC-5)
         run: go test -run '^$' -fuzz FuzzEncode -fuzztime 30s ./internal/upstream/httpup
+      - name: Fuzz the anchor file parser for 30 s (spec 013 AC-4)
+        run: go test -run '^$' -fuzz FuzzParseAnchors -fuzztime 30s ./internal/audit
   dependency-review:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
