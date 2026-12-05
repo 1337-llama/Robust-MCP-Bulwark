@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -43,7 +44,7 @@ type Pins struct {
 	discover bool    // Bulwark's own server/discover has been sent or was not needed (AC-15)
 	state    map[*kind]*kindState
 	caps     map[string]bool // capabilities of the latest metadata; nil: none seen yet
-	listed   map[string]bool // URIs of the latest resources/list (spec 014 AC-6)
+	listed   map[string]bool // URIs of the latest resources/list the client asked for (spec 014 AC-6); a re-check never fetches it, so a removed resource stays readable until the next one
 	resFresh bool            // a resources/list request without a cursor started a new listing
 }
 
@@ -549,6 +550,12 @@ func (p *Pins) recheck(ctx context.Context, k *kind, gw Gateway, trigger *jsonrp
 			members = append(members, jsonrpc.Member{Name: "_meta", Value: meta})
 		}
 		resp, err := p.request(ctx, gw, k.list, &jsonrpc.Value{Kind: jsonrpc.Object, Members: members})
+		if errors.Is(err, errMethodNotFound) && k == templateKind && cursor == nil {
+			// The resources capability doesn't promise resources/templates/list:
+			// a server without it has no templates (spec 014 AC-6).
+			resp, _ = jsonrpc.Parse([]byte(`{"jsonrpc":"2.0","id":0,"result":{"resourceTemplates":[]}}`), 8)
+			err = nil
+		}
 		if err != nil {
 			return err
 		}
@@ -598,10 +605,16 @@ func (p *Pins) request(ctx context.Context, gw Gateway, method string, params *j
 		return nil, err
 	}
 	if resp.Root.Get("result") == nil {
+		if c := resp.Root.Get("error").Get("code"); c != nil && string(jsonrpc.Serialize(c)) == "-32601" {
+			return nil, fmt.Errorf("%s: %w", method, errMethodNotFound)
+		}
 		return nil, errors.New(method + ": error response")
 	}
 	return resp, nil
 }
+
+// errMethodNotFound is a JSON-RPC -32601 answer to a gateway-originated request.
+var errMethodNotFound = errors.New("method not found")
 
 // ownMeta copies the protocol version and client capabilities from the client
 // request that triggered a gateway-originated request (AC-15a, 2026-07-28).

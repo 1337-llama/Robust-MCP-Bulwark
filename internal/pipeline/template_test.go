@@ -87,3 +87,28 @@ func TestTemplatePins(t *testing.T) {
 		t.Error("warn never refuses")
 	}
 }
+
+// noTemplates answers the gateway's own resources/templates/list with -32601.
+type noTemplates struct{ promptServer }
+
+func (g *noTemplates) Request(_ context.Context, method string, _ *jsonrpc.Value) (*jsonrpc.Message, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.got = append(g.got, method)
+	return jsonrpc.Parse([]byte(`{"jsonrpc":"2.0","id":"bulwark-1","error":{"code":-32601,"message":"Method not found"}}`), 8)
+}
+
+// Verifies: FR-048 (spec 014 AC-6: a server with the resources capability but
+// no resources/templates/list has no templates, so an uncovered read is
+// forwarded, not refused as pin:recheck_failed)
+func TestTemplateRecheckMethodNotFound(t *testing.T) {
+	p, _ := newPins(t)
+	p.MaxAge, p.MinAge = time.Hour, time.Hour
+	runKind(t, p, "enforce", "initialize", `{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-11-25","capabilities":{"resources":{}}}}`, ServerToClient)
+	srv := &noTemplates{}
+	p.Attach(srv)
+	p.MarkStaleFor("notifications/resources/list_changed")
+	if r := readAt(t, p, "2025-11-25", "notes://1"); r.Verdict != Forward || len(r.Controls) != 0 || strings.Join(srv.got, ",") != "resources/templates/list" {
+		t.Fatalf("read: %v %v %v", r.Verdict, r.Controls, srv.got)
+	}
+}
