@@ -47,6 +47,10 @@ type Step struct {
 	ReadResource *struct {
 		URI string `yaml:"uri"`
 	} `yaml:"read_resource"`
+	GetPrompt *struct {
+		Name      string            `yaml:"name"`
+		Arguments map[string]string `yaml:"arguments"`
+	} `yaml:"get_prompt"`
 }
 
 type Call struct {
@@ -257,7 +261,7 @@ func (m *Manifest) validate(a *Allowlist) error {
 	}
 	for i, s := range all {
 		set := 0
-		for _, p := range []bool{s.Discover != nil, s.ListTools != nil, s.ListPrompts != nil, s.ListResourceTemplates != nil, s.Call != nil, s.Subscribe != nil, s.WaitNotification != nil, s.SendRaw != nil, s.ReadResource != nil} {
+		for _, p := range []bool{s.Discover != nil, s.ListTools != nil, s.ListPrompts != nil, s.ListResourceTemplates != nil, s.Call != nil, s.Subscribe != nil, s.WaitNotification != nil, s.SendRaw != nil, s.ReadResource != nil, s.GetPrompt != nil} {
 			if p {
 				set++
 			}
@@ -267,6 +271,9 @@ func (m *Manifest) validate(a *Allowlist) error {
 		}
 		if s.ReadResource != nil && s.ReadResource.URI == "" {
 			bad("script step %d: read_resource needs a uri", i+1)
+		}
+		if s.GetPrompt != nil && s.GetPrompt.Name == "" {
+			bad("script step %d: get_prompt needs a name", i+1)
 		}
 		if s.Call != nil {
 			if s.Call.Name == "" {

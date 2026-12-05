@@ -7,6 +7,6 @@ Each task takes under about an hour, is written test-first, and can be verified 
 - [x] **T3:** Prompt kind: listing filter, `prompts/get` refusal, view and re-check, list_changed. (AC-3–AC-5, AC-7, AC-8)
 - [x] **T4:** `internal/uritmpl`; template kind with the `resources/read` rule and both error codes. (AC-6, AC-7, AC-8)
 - [x] **T5:** `tools` CLI `--prompt` and `--resource-template`, rows and `--all`. (AC-9)
-- [ ] **T6:** Replay steps; LAB ONLY `l12prompts` and `L-12.yaml`; L-12 in `serve-enforce`. (AC-10)
+- [x] **T6:** Replay steps; LAB ONLY `l12prompts` and `L-12.yaml`; L-12 in `serve-enforce`. (AC-10)
 - [ ] **T7:** Benchmark corpus; README section. (AC-11, AC-12)
 - [ ] **T8:** Demonstrate every acceptance criterion; set status to `Done`.
