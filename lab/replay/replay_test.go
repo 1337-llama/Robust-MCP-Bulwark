@@ -38,6 +38,7 @@ func (f *fake) serve(in io.Reader, out io.Writer) {
 		id, ok := m["id"]
 		if !ok || mute || m["method"] == "subscriptions/listen" {
 			if m["method"] == "subscriptions/listen" {
+				io.WriteString(out, `{"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged","params":{"notifications":{"toolsListChanged":true}}}`+"\n")
 				for i := 0; i < 100; i++ { // noise must not push out the awaited notification
 					io.WriteString(out, `{"jsonrpc":"2.0","method":"notifications/progress"}`+"\n")
 				}
@@ -154,7 +155,7 @@ func TestRun2026(t *testing.T) {
 			recvs++
 		}
 	}
-	if sends != 7 || recvs != 106 {
+	if sends != 7 || recvs != 107 {
 		t.Errorf("transcript: %d sent, %d received", sends, recvs)
 	}
 }
