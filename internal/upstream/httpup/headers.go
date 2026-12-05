@@ -81,6 +81,13 @@ func Headers(body []byte, tools map[string][]Param) (map[string]string, error) {
 	if v := params.Get("_meta").Get("io.modelcontextprotocol/protocolVersion"); v != nil && v.Kind == jsonrpc.String {
 		h["MCP-Protocol-Version"] = v.Str
 	}
+	for _, k := range []string{"Mcp-Method", "MCP-Protocol-Version"} { // sent as is, so they must be visible ASCII
+		for i := 0; i < len(h[k]); i++ {
+			if h[k][i] < 0x21 || h[k][i] > 0x7e {
+				return nil, fmt.Errorf("%s holds a character that can't go in a header", k)
+			}
+		}
+	}
 	field := map[string]string{"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}[m.Method]
 	if v := params.Get(field); field != "" && v != nil && v.Kind == jsonrpc.String {
 		h["Mcp-Name"] = Encode(v.Str)
