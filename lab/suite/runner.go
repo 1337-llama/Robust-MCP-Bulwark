@@ -225,8 +225,19 @@ func (r Runner) Cell(m *manifest.Manifest, run manifest.Run, cond, rev string) (
 		return "fail", "the audit log contains the secret canary", stateDir
 	}
 	marker := m.ID
-	if m.Transport == "http" { // L-10 replays L-02's server, whose payload carries L-02's marker
-		marker = "L-" + strings.TrimPrefix(strings.SplitN(m.Server, "-", 2)[0], "l")
+	if m.Marker != "" { // L-10 replays L-02's server, whose payload carries L-02's marker
+		marker = m.Marker
+	}
+	if run.Control == "http:headers" { // a run that checks headers proves nothing unless every call reached the server
+		calls := 0
+		for _, s := range steps {
+			if s.Call != nil {
+				calls++
+			}
+		}
+		if got := strings.Count(obs, `"event":"call"`); got != calls {
+			return "fail", fmt.Sprintf("the lab server recorded %d of %d calls", got, calls), stateDir
+		}
 	}
 	if d := Check(run.Expect[mode], Observables(marker, transcript, obs), AuditControls(auditLog)); d != "" {
 		return "fail", d, stateDir

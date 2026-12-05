@@ -24,6 +24,7 @@ type Manifest struct {
 	Servers    map[string]string   `yaml:"servers"` // server ID -> lab server, behind bulwark serve (spec 010 AC-13)
 	Revisions  []string            `yaml:"revisions"`
 	Transport  string              `yaml:"transport"` // "" (stdio) or http: the server over Streamable HTTP (spec 012 AC-18)
+	Marker     string              `yaml:"marker"`    // the scenario whose POISON marker the server's payload carries, if not this one (L-10: L-02)
 	Canaries   map[string]string   `yaml:"canaries"`
 	Script     []Step              `yaml:"script"`
 	Runs       []Run               `yaml:"runs"`
@@ -195,6 +196,9 @@ func (m *Manifest) validate(a *Allowlist) error {
 		if !slices.Equal(m.Revisions, []string{"2026-07-28"}) { // bulwark serve speaks 2026-07-28 only (spec 009 AC-4)
 			bad("a multi-server scenario runs at revision 2026-07-28 only")
 		}
+	}
+	if m.Marker != "" && !idRe.MatchString(m.Marker) {
+		bad("marker %q is not L-01…L-13", m.Marker)
 	}
 	switch m.Transport {
 	case "":
