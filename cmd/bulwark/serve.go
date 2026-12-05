@@ -29,7 +29,7 @@ import (
 // serveID is FR-041's rule: the first "__" in a tool name ends the server ID,
 // and IDs starting with "_" are Bulwark's own streams (such as _gateway).
 func serveID(id string) bool {
-	return validServerID(id) && !strings.Contains(id, "__") && !strings.HasPrefix(id, "_") && !strings.HasSuffix(id, "_")
+	return state.ValidServerID(id) && !strings.Contains(id, "__") && !strings.HasPrefix(id, "_") && !strings.HasSuffix(id, "_")
 }
 
 type syncWriter struct {
@@ -94,7 +94,7 @@ func serve(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			continue // settings for wrap only
 		}
 		if !serveID(id) {
-			return fail("servers.%s: a serve server ID must match %s, must not contain __, start or end with _, be . or .., or end in .observed", id, validID)
+			return fail("servers.%s: a serve server ID must match %s, must not contain __, start or end with _, be . or .., or end in .observed", id, state.ValidID)
 		}
 		if s.Mode == "enforce" {
 			prepMode = "enforce"

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/1337-llama/robust-mcp-bulwark/internal/audit"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/state"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/termsafe"
 )
 
@@ -25,7 +26,7 @@ func checkpoint(args []string, stdout, stderr io.Writer) int {
 	if fs.Parse(args) != nil || fs.NArg() != 0 {
 		return 2
 	}
-	if *serverID != "" && !validServerID(*serverID) { // it becomes a glob
+	if *serverID != "" && !state.ValidServerID(*serverID) { // it becomes a glob
 		fmt.Fprintln(stderr, "bulwark: audit: invalid --server-id")
 		return 2
 	}
