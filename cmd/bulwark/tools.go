@@ -41,7 +41,7 @@ type toolsEnv struct {
 
 // Row is one line of `tools list` (spec 005 AC-4).
 type Row struct {
-	Kind        string   `json:"kind"` // command | tool | metadata
+	Kind        string   `json:"kind"` // command | tool | prompt | resource_template | metadata
 	Name        string   `json:"name"`
 	State       string   `json:"state"`
 	Reason      string   `json:"reason,omitempty"`
@@ -68,6 +68,8 @@ func tools(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	metadata := fs.Bool("metadata", false, "the server metadata instead of a tool")
 	command := fs.Bool("command", false, "the server command")
 	fp := fs.String("fingerprint", "", "approve: the reviewed fingerprint")
+	prompt := fs.String("prompt", "", "a prompt, by name, instead of a tool (spec 014)")
+	tmpl := fs.String("resource-template", "", "a resource template, by URI template, instead of a tool (spec 014)")
 	all := fs.Bool("all", false, "approve: every pending or changed item listed in --fingerprints")
 	fpFile := fs.String("fingerprints", "", "approve --all: a `tools list --json` file")
 	flagArgs, rest := splitArgs(args[1:])
@@ -91,21 +93,37 @@ func tools(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	} else if fi, serr := os.Stat(*cfgPath); serr == nil && fi.Size() > 0 {
 		fmt.Fprintln(stderr, "bulwark: tools: warning: configuration not read, so argument roles are not shown:", termsafe.String(err.Error()))
 	}
-	name := ""
+	var tgs []target // what the command names: at most one
 	if len(rest) > 0 {
-		name = rest[0]
+		tgs = append(tgs, target{"tool", rest[0]})
+	}
+	for _, t := range []struct {
+		set bool
+		tg  target
+	}{{*metadata, target{"metadata", ""}}, {*command, target{"command", ""}}, {*prompt != "", target{registry.KindPrompt, *prompt}}, {*tmpl != "", target{registry.KindResourceTemplate, *tmpl}}} {
+		if t.set {
+			tgs = append(tgs, t.tg)
+		}
 	}
 	var err error
 	code := 0
-	switch sub {
-	case "list":
+	var tg *target
+	switch {
+	case len(tgs) == 1:
+		tg = &tgs[0]
+	case len(tgs) > 1:
+		err = fmt.Errorf("%w: name at most one of TOOL, --prompt, --resource-template, --metadata or --command", flag.ErrHelp)
+	}
+	switch {
+	case err != nil:
+	case sub == "list":
 		code, err = e.list(*asJSON)
-	case "diff":
-		err = e.diff(name, *metadata, *command)
-	case "approve":
-		err = e.approve(name, *metadata, *command, *fp, *all, *fpFile)
-	case "reject":
-		err = e.reject(name, *metadata)
+	case sub == "diff":
+		err = e.diff(tg)
+	case sub == "approve":
+		err = e.approve(tg, *fp, *all, *fpFile)
+	case sub == "reject":
+		err = e.reject(tg)
 	default:
 		fmt.Fprint(stderr, usage)
 		return 2
@@ -126,8 +144,8 @@ func tools(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 // splitArgs separates flags from the positional TOOL so either order works.
 func splitArgs(args []string) (flags, rest []string) {
-	takesValue := map[string]bool{"--server-id": true, "--state-dir": true, "--config": true, "--fingerprint": true, "--fingerprints": true,
-		"-server-id": true, "-state-dir": true, "-config": true, "-fingerprint": true, "-fingerprints": true}
+	takesValue := map[string]bool{"--server-id": true, "--state-dir": true, "--config": true, "--fingerprint": true, "--fingerprints": true, "--prompt": true, "--resource-template": true,
+		"-server-id": true, "-state-dir": true, "-config": true, "-fingerprint": true, "-fingerprints": true, "-prompt": true, "-resource-template": true}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
@@ -144,6 +162,40 @@ func splitArgs(args []string) (flags, rest []string) {
 		}
 	}
 	return flags, rest
+}
+
+// target is one item a command names: a tool, prompt or resource template
+// by key, or the metadata or the command.
+type target struct{ kind, name string }
+
+// pinnedKinds are the kinds with items, in list order (spec 014 AC-9).
+var pinnedKinds = []string{"tool", registry.KindPrompt, registry.KindResourceTemplate}
+
+func pinsOf(f *registry.File, kind string) map[string]*registry.Pin {
+	switch kind {
+	case registry.KindPrompt:
+		return f.Prompts
+	case registry.KindResourceTemplate:
+		return f.ResourceTemplates
+	}
+	return f.Tools
+}
+
+func observedOf(o *registry.Observed, kind string) (map[string]*registry.ObservedItem, []string) {
+	if kind == "tool" {
+		return o.Tools, o.Duplicates
+	}
+	k := o.Kind(kind)
+	return k.Items, k.Duplicates
+}
+
+// pinAndObs returns the pin and the observation of a target (not the command).
+func pinAndObs(f *registry.File, o *registry.Observed, tg target) (*registry.Pin, *registry.ObservedItem) {
+	if tg.kind == "metadata" {
+		return f.Metadata, o.Metadata
+	}
+	items, _ := observedOf(o, tg.kind)
+	return pinsOf(f, tg.kind)[tg.name], items[tg.name]
 }
 
 func (e *toolsEnv) load() (*registry.File, *registry.Observed, error) {
@@ -197,27 +249,33 @@ func (e *toolsEnv) rows(f *registry.File, o *registry.Observed) []Row {
 	}
 	rows = append(rows, cmd)
 	mismatch := registry.CommandMismatch(f, o)
-	names := map[string]bool{}
-	for n := range f.Tools {
-		names[n] = true
-	}
-	for n := range o.Tools {
-		names[n] = true
-	}
-	dups := map[string]bool{}
-	for _, d := range o.Duplicates {
-		dups[d], names[d] = true, true
-	}
-	sorted := make([]string, 0, len(names))
-	for n := range names {
-		sorted = append(sorted, n)
-	}
-	sort.Strings(sorted)
-	for _, n := range sorted {
-		r := e.row("tool", n, f.Tools[n], o.Tools[n], dups[n], mismatch)
-		r.Labels, _ = e.labels.For("tools/call", n)
-		r.Unlabeled = len(e.labels.Tools[n]) == 0
-		rows = append(rows, r)
+	for _, kind := range pinnedKinds {
+		pins := pinsOf(f, kind)
+		items, duplicates := observedOf(o, kind)
+		names := map[string]bool{}
+		for n := range pins {
+			names[n] = true
+		}
+		for n := range items {
+			names[n] = true
+		}
+		dups := map[string]bool{}
+		for _, d := range duplicates {
+			dups[d], names[d] = true, true
+		}
+		sorted := make([]string, 0, len(names))
+		for n := range names {
+			sorted = append(sorted, n)
+		}
+		sort.Strings(sorted)
+		for _, n := range sorted {
+			r := e.row(kind, n, pins[n], items[n], dups[n], mismatch)
+			if kind == "tool" {
+				r.Labels, _ = e.labels.For("tools/call", n)
+				r.Unlabeled = len(e.labels.Tools[n]) == 0
+			}
+			rows = append(rows, r)
+		}
 	}
 	return append(rows, e.row("metadata", "(metadata)", f.Metadata, o.Metadata, false, mismatch))
 }
@@ -349,26 +407,23 @@ func render(v any) string {
 	return termsafe.String(string(b)) // every server-supplied byte is escaped (AC-7)
 }
 
-func (e *toolsEnv) diff(name string, metadata, command bool) error {
+func (e *toolsEnv) diff(tg *target) error {
 	f, o, err := e.load()
 	if err != nil {
 		return err
 	}
-	if command {
+	if tg != nil && tg.kind == "command" {
 		return e.diffCommand(f, o)
 	}
 	shown := 0
 	for _, r := range e.rows(f, o) {
-		if r.Kind == "command" || (metadata && r.Kind != "metadata") || (name != "" && (r.Kind != "tool" || r.Name != name)) {
+		if r.Kind == "command" || (tg != nil && (r.Kind != tg.kind || (tg.kind != "metadata" && r.Name != tg.name))) {
 			continue
 		}
-		if name == "" && !metadata && !needsReview(r) {
+		if tg == nil && !needsReview(r) {
 			continue
 		}
-		pin, obs := f.Tools[r.Name], o.Tools[r.Name]
-		if r.Kind == "metadata" {
-			pin, obs = f.Metadata, o.Metadata
-		}
+		pin, obs := pinAndObs(f, o, target{r.Kind, r.Name})
 		e.diffItem(r, pin, obs)
 		shown++
 	}
@@ -432,12 +487,21 @@ func (e *toolsEnv) diffItem(r Row, pin *registry.Pin, obs *registry.ObservedItem
 		}
 	}
 	if obs != nil && r.State != "approved" && r.State != "duplicate" { // AC-8: the exact approve command
-		target := "--metadata"
-		if r.Kind == "tool" {
-			target = shellQuote(r.Name)
-		}
-		fmt.Fprintf(e.out, "approve with: bulwark tools approve --server-id %s %s --fingerprint %s\n", e.id, termsafe.String(target), obs.Fingerprint)
+		fmt.Fprintf(e.out, "approve with: bulwark tools approve --server-id %s %s --fingerprint %s\n", e.id, termsafe.String(selector(target{r.Kind, r.Name})), obs.Fingerprint)
 	}
+}
+
+// selector is the command-line form of a target.
+func selector(tg target) string {
+	switch tg.kind {
+	case "metadata", "command":
+		return "--" + tg.kind
+	case registry.KindPrompt:
+		return "--prompt " + shellQuote(tg.name)
+	case registry.KindResourceTemplate:
+		return "--resource-template " + shellQuote(tg.name)
+	}
+	return shellQuote(tg.name)
 }
 
 func shellQuote(s string) string {
@@ -461,32 +525,32 @@ func (e *toolsEnv) diffCommand(f *registry.File, o *registry.Observed) error {
 }
 
 // approve is the locked transaction of plan.md (spec 005 AC-9 to AC-13).
-func (e *toolsEnv) approve(name string, metadata, command bool, fp string, all bool, fpFile string) error {
+func (e *toolsEnv) approve(tg *target, fp string, all bool, fpFile string) error {
 	if all {
 		if fpFile == "" {
 			return fmt.Errorf("%w: --all needs --fingerprints FILE (AC-11)", errRefused)
 		}
 		return e.approveAll(fpFile)
 	}
-	if (name == "") == !(metadata || command) || (metadata && command) {
-		return fmt.Errorf("%w: name exactly one of TOOL, --metadata or --command", flag.ErrHelp)
+	if tg == nil {
+		return fmt.Errorf("%w: name exactly one of TOOL, --prompt, --resource-template, --metadata or --command", flag.ErrHelp)
 	}
 	if fp == "" { // AC-10: interactive only
 		f, o, err := e.load()
 		if err != nil {
 			return err
 		}
-		item := e.observedFingerprint(o, name, metadata, command)
+		item := observedFingerprint(o, *tg)
 		if item == "" {
-			return fmt.Errorf("%w: %s has not been observed", errRefused, describe(name, metadata, command))
+			return fmt.Errorf("%w: %s has not been observed", errRefused, describe(*tg))
 		}
 		if !isTerminal(e.stdin) {
 			return fmt.Errorf("%w: without --fingerprint, approve needs a terminal", flag.ErrHelp)
 		}
-		if command {
+		if tg.kind == "command" {
 			e.diffCommand(f, o)
 		} else {
-			e.diff(name, metadata, false)
+			e.diff(tg)
 		}
 		want := short(item)
 		if len(want) < 8 {
@@ -505,27 +569,29 @@ func (e *toolsEnv) approve(name string, metadata, command bool, fp string, all b
 		}
 		fp = item
 	}
-	return e.approveOne(name, metadata, command, fp)
+	return e.approveOne(*tg, fp)
 }
 
-func describe(name string, metadata, command bool) string {
-	switch {
-	case metadata:
-		return "the metadata"
-	case command:
-		return "the command"
+func describe(tg target) string {
+	switch tg.kind {
+	case "metadata", "command":
+		return "the " + tg.kind
+	case registry.KindResourceTemplate:
+		return "resource template " + termsafe.String(tg.name)
 	}
-	return "tool " + termsafe.String(name)
+	return tg.kind + " " + termsafe.String(tg.name)
 }
 
-func (e *toolsEnv) observedFingerprint(o *registry.Observed, name string, metadata, command bool) string {
-	switch {
-	case command && o.Command != nil:
-		return o.Command.Digest
-	case metadata && o.Metadata != nil:
-		return o.Metadata.Fingerprint
-	case name != "" && o.Tools[name] != nil:
-		return o.Tools[name].Fingerprint
+func observedFingerprint(o *registry.Observed, tg target) string {
+	if tg.kind == "command" {
+		if o.Command != nil {
+			return o.Command.Digest
+		}
+		return ""
+	}
+	var f registry.File // no pins needed
+	if _, obs := pinAndObs(&f, o, tg); obs != nil {
+		return obs.Fingerprint
 	}
 	return ""
 }
@@ -540,29 +606,29 @@ var isTerminal = func(r io.Reader) bool {
 	return err == nil && fi.Mode()&os.ModeCharDevice != 0
 }
 
-func (e *toolsEnv) approveOne(name string, metadata, command bool, fp string) error {
+func (e *toolsEnv) approveOne(tg target, fp string) error {
 	var detail map[string]any
 	err := e.audited(func(f *registry.File) error {
 		o, err := e.obs.Load() // reloaded under the pin-store lock (plan.md step 2)
 		if err != nil {
 			return err
 		}
-		detail, err = applyApproval(f, o, name, metadata, command, fp, time.Now())
+		detail, err = applyApproval(f, o, tg, fp, time.Now())
 		return err
 	}, &detail)
 	if err == nil {
-		fmt.Fprintf(e.out, "approved %s (%s)\n", describe(name, metadata, command), fp)
+		fmt.Fprintf(e.out, "approved %s (%s)\n", describe(tg), fp)
 	}
 	return err
 }
 
 // applyApproval recomputes the fingerprint from the observed snapshot and
 // requires recomputed = observed = reviewed before writing the pin (AC-9).
-func applyApproval(f *registry.File, o *registry.Observed, name string, metadata, command bool, fp string, now time.Time) (map[string]any, error) {
+func applyApproval(f *registry.File, o *registry.Observed, tg target, fp string, now time.Time) (map[string]any, error) {
 	if f.ServerID == "" {
 		f.ServerID = o.ServerID
 	}
-	if command { // AC-9a
+	if tg.kind == "command" { // AC-9a
 		if o.Command == nil || o.Command.Digest != fp {
 			return nil, fmt.Errorf("%w: the observed command digest is not %s", errRefused, fp)
 		}
@@ -570,18 +636,17 @@ func applyApproval(f *registry.File, o *registry.Observed, name string, metadata
 		f.CommandDigest = o.Command.Digest
 		return map[string]any{"action": "approve", "item": "command", "old": old, "new": fp, "findings_accepted": 0}, nil
 	}
-	obs := o.Metadata
-	var pin *registry.Pin = f.Metadata
-	if !metadata {
-		obs, pin = o.Tools[name], f.Tools[name]
-		for _, d := range o.Duplicates {
-			if d == name {
-				return nil, fmt.Errorf("%w: %s is listed more than once; nothing to approve", errRefused, termsafe.String(name))
+	pin, obs := pinAndObs(f, o, tg)
+	if tg.kind != "metadata" {
+		_, dups := observedOf(o, tg.kind)
+		for _, d := range dups {
+			if d == tg.name {
+				return nil, fmt.Errorf("%w: %s is listed more than once; nothing to approve", errRefused, termsafe.String(tg.name))
 			}
 		}
 	}
 	if obs == nil {
-		return nil, fmt.Errorf("%w: %s has not been observed", errRefused, describe(name, metadata, false))
+		return nil, fmt.Errorf("%w: %s has not been observed", errRefused, describe(tg))
 	}
 	v, err := jsonrpc.ParseValue(obs.Snapshot, 64)
 	if err != nil {
@@ -592,8 +657,8 @@ func applyApproval(f *registry.File, o *registry.Observed, name string, metadata
 		exclude = pin.ExcludeFields
 	}
 	recomputed := registry.Metadata(v)
-	if !metadata {
-		recomputed = registry.Tool(v, exclude)
+	if tg.kind != "metadata" {
+		recomputed = registry.Tool(v, exclude) // prompts and templates have no exclude_fields: the whole object
 	}
 	if recomputed != obs.Fingerprint || obs.Fingerprint != fp {
 		return nil, fmt.Errorf("%w: fingerprints differ (reviewed %s, observed %s, recomputed %s); run tools diff again", errRefused, fp, obs.Fingerprint, recomputed)
@@ -607,8 +672,8 @@ func applyApproval(f *registry.File, o *registry.Observed, name string, metadata
 		old = pin.Fingerprint
 	}
 	snap := json.RawMessage(obs.Snapshot)
-	item := "tool " + name
-	if metadata {
+	item := tg.kind + " " + tg.name
+	if tg.kind == "metadata" {
 		if f.Metadata == nil {
 			f.Metadata = &registry.Pin{ExcludeFields: []string{}}
 		}
@@ -616,10 +681,7 @@ func applyApproval(f *registry.File, o *registry.Observed, name string, metadata
 		f.Metadata.ApprovedAt, f.Metadata.FindingsAtApproval = now.UTC().Format(time.RFC3339), accepted
 		item = "metadata"
 	} else {
-		if f.Tools == nil {
-			f.Tools = map[string]*registry.Pin{}
-		}
-		registry.Approve(f, name, fp, snap, accepted, now)
+		registry.ApproveIn(pinsOf(f, tg.kind), tg.name, fp, snap, accepted, now)
 	}
 	return map[string]any{"action": "approve", "item": item, "old": old, "new": fp, "findings_accepted": len(accepted)}, nil
 }
@@ -652,11 +714,7 @@ func (e *toolsEnv) approveAll(file string) error {
 			fmt.Fprintf(e.err, "skipped %s %s: it has a high finding; review it with tools diff and approve it on its own\n", r.Kind, termsafe.String(r.Name))
 			continue
 		}
-		name := r.Name
-		if r.Kind == "metadata" {
-			name = ""
-		}
-		if err := e.approveOne(name, r.Kind == "metadata", false, r.Observed); err != nil {
+		if err := e.approveOne(target{r.Kind, r.Name}, r.Observed); err != nil {
 			return err
 		}
 		n++
@@ -665,38 +723,35 @@ func (e *toolsEnv) approveAll(file string) error {
 	return nil
 }
 
-func (e *toolsEnv) reject(name string, metadata bool) error {
-	if (name == "") == !metadata {
-		return fmt.Errorf("%w: name exactly one of TOOL or --metadata", flag.ErrHelp)
+func (e *toolsEnv) reject(tg *target) error {
+	if tg == nil || tg.kind == "command" {
+		return fmt.Errorf("%w: name exactly one of TOOL, --prompt, --resource-template or --metadata", flag.ErrHelp)
 	}
 	var detail map[string]any
 	err := e.audited(func(f *registry.File) error {
 		pin := f.Metadata
-		if !metadata {
-			if f.Tools == nil {
-				f.Tools = map[string]*registry.Pin{}
-			}
-			pin = f.Tools[name]
+		if tg.kind != "metadata" {
+			pin = pinsOf(f, tg.kind)[tg.name]
 		}
 		if pin == nil {
 			pin = &registry.Pin{ExcludeFields: []string{}, FindingsAtApproval: []registry.Finding{}}
-			if metadata {
+			if tg.kind == "metadata" {
 				f.Metadata = pin
 			} else {
-				f.Tools[name] = pin
+				pinsOf(f, tg.kind)[tg.name] = pin
 			}
 		}
 		old := pin.Fingerprint
 		pin.Status = "rejected" // AC-12: hidden in enforce; learn never re-approves it
-		item := "tool " + name
-		if metadata {
+		item := tg.kind + " " + tg.name
+		if tg.kind == "metadata" {
 			item = "metadata"
 		}
 		detail = map[string]any{"action": "reject", "item": item, "old": old, "new": old, "findings_accepted": 0}
 		return nil
 	}, &detail)
 	if err == nil {
-		fmt.Fprintf(e.out, "rejected %s\n", describe(name, metadata, false))
+		fmt.Fprintf(e.out, "rejected %s\n", describe(*tg))
 	}
 	return err
 }

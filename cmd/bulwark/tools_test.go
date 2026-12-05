@@ -314,3 +314,88 @@ func TestToolsListLabels(t *testing.T) {
 		t.Errorf("json labels %v", got)
 	}
 }
+
+// observeKind records a listing of a prompt or template kind (key -> snapshot).
+func (f *fixture) observeKind(t *testing.T, kind string, items map[string]string, dups ...string) {
+	l := registry.Listing{Items: map[string]*registry.ObservedItem{}, Duplicate: map[string]bool{}}
+	for n, snap := range items {
+		l.Names = append(l.Names, n)
+		l.Items[n] = &registry.ObservedItem{Fingerprint: fpOf(t, snap), Snapshot: json.RawMessage(snap), Findings: []registry.ObservedFinding{}}
+	}
+	for _, d := range dups {
+		l.Duplicate[d] = true
+	}
+	if err := f.obs.Update(func(o *registry.Observed) error { o.ReplaceKind(kind, l, time.Unix(0, 0)); return nil }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const (
+	promptS = `{"name":"summarize","description":"Sum up a note"}`
+	tmplN   = `{"uriTemplate":"notes://{id}","name":"note"}`
+	tmplRaw = `{"uriTemplate":"notes://{id}/raw","name":"raw"}`
+)
+
+// Verifies: FR-048 (spec 014 AC-9: prompt and template rows; diff, approve and
+// reject with --prompt and --resource-template, with the fingerprint checks;
+// approve --all covers every kind)
+func TestToolsPromptsAndTemplates(t *testing.T) {
+	f := newFixture(t)
+	f.observe(t, map[string]string{"a": toolA})
+	f.observeKind(t, registry.KindPrompt, map[string]string{"summarize": promptS, "twice": promptS}, "twice")
+	f.observeKind(t, registry.KindResourceTemplate, map[string]string{"notes://{id}": tmplN, "notes://{id}/raw": tmplRaw})
+	code, out, _ := f.run(t, "list", "--json")
+	var listed struct{ Items []Row }
+	json.Unmarshal([]byte(out), &listed)
+	kinds := []string{}
+	for _, r := range listed.Items {
+		kinds = append(kinds, r.Kind+":"+r.Name+":"+r.State)
+	}
+	want := "command:(command):pending tool:a:pending prompt:summarize:pending prompt:twice:duplicate resource_template:notes://{id}:pending resource_template:notes://{id}/raw:pending metadata:(metadata):not-seen"
+	if code != 3 || strings.Join(kinds, " ") != want {
+		t.Fatalf("list: %d\n%s\nwant\n%s", code, strings.Join(kinds, " "), want)
+	}
+	_, out, _ = f.run(t, "diff", "--prompt", "summarize")
+	if !strings.Contains(out, "== prompt summarize: pending") || !strings.Contains(out, "approve with: bulwark tools approve --server-id s --prompt summarize --fingerprint "+fpOf(t, promptS)) {
+		t.Fatalf("diff --prompt:\n%s", out)
+	}
+	_, out, _ = f.run(t, "diff", "--resource-template", "notes://{id}")
+	if !strings.Contains(out, "== resource_template notes://{id}: pending") || !strings.Contains(out, "--resource-template 'notes://{id}' --fingerprint") {
+		t.Fatalf("diff --resource-template:\n%s", out)
+	}
+	if code, _, _ := f.run(t, "approve", "--prompt", "summarize", "--fingerprint", fpOf(t, tmplN)); code != 3 {
+		t.Error("a fingerprint that isn't the prompt's is refused")
+	}
+	if code, _, _ := f.run(t, "approve", "--prompt", "twice", "--fingerprint", fpOf(t, promptS)); code != 3 {
+		t.Error("a duplicated prompt can't be approved")
+	}
+	if code, _, _ := f.run(t, "approve", "--prompt", "summarize", "a", "--fingerprint", fpOf(t, promptS)); code != 2 {
+		t.Error("two targets at once")
+	}
+	if code, out, errs := f.run(t, "approve", "--prompt", "summarize", "--fingerprint", fpOf(t, promptS)); code != 0 || !strings.Contains(out, "approved prompt summarize") {
+		t.Fatalf("approve --prompt: %d %q %q", code, out, errs)
+	}
+	if code, out, _ := f.run(t, "reject", "--resource-template", "notes://{id}/raw"); code != 0 || !strings.Contains(out, "rejected resource template notes://{id}/raw") {
+		t.Fatalf("reject: %d %q", code, out)
+	}
+	p, _ := f.pins.Load()
+	if p.Prompts["summarize"].Status != "approved" || p.Prompts["summarize"].Fingerprint != fpOf(t, promptS) || p.ResourceTemplates["notes://{id}/raw"].Status != "rejected" || len(p.Tools) != 0 {
+		t.Fatalf("store: %+v %+v", p.Prompts, p.ResourceTemplates)
+	}
+	b, _ := os.ReadFile(filepath.Join(f.dir, "audit", "s", "cli.jsonl"))
+	if !strings.Contains(string(b), `"item":"prompt summarize"`) || !strings.Contains(string(b), `"item":"resource_template notes://{id}/raw"`) {
+		t.Errorf("audit:\n%s", b)
+	}
+
+	// --all over a mixed file approves the pending tool and template, not the rejected one.
+	_, out, _ = f.run(t, "list", "--json")
+	file := filepath.Join(f.dir, "fps.json")
+	os.WriteFile(file, []byte(out), 0o600)
+	if code, out, errs := f.run(t, "approve", "--all", "--fingerprints", file); code != 0 || !strings.Contains(out, "approved 2 items") {
+		t.Fatalf("--all: %d %q %q", code, out, errs)
+	}
+	p, _ = f.pins.Load()
+	if p.Tools["a"].Status != "approved" || p.ResourceTemplates["notes://{id}"].Status != "approved" || p.ResourceTemplates["notes://{id}/raw"].Status != "rejected" {
+		t.Fatalf("--all store: %+v %+v", p.Tools, p.ResourceTemplates)
+	}
+}
