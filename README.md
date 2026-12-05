@@ -305,9 +305,8 @@ bulwark tools approve --server-id notes --all --fingerprints reviewed.json   # e
 
 - **Prompts and templates go through the same analyzers as tools.** A prompt that names one of the server's tools and gives an order ("call `send` with…") is a high cross-reference finding, as for a shadowing tool, so it stays hidden in `enforce` until you approve it.
 - **Concrete resources are analyzed only, not pinned.** The items in `resources/list` are data that changes all the time, so they go through the analyzers as in v0.1. A URI no listing covers is forwarded, because servers may serve URIs they never list.
-- **The pin store upgrade is one-way.** v0.2 writes `schema_version: 2`, after saving a one-time copy of the old file as `pins.json.v1.bak`. v0.1 refuses a version 2 file, so going back fails closed: restore the backup to downgrade.
+- **The pin store upgrade is one-way.** v0.2 writes `schema_version: 2`, after saving a one-time copy of the old file as `pins/<server_id>.json.v1.bak` in the state directory. v0.1 refuses a version 2 file, so going back fails closed: restore the backup to downgrade.
 - **After the upgrade, a server in `enforce` has no approved prompts or templates.** All of them are hidden until you approve them, with `learn` mode or `bulwark tools approve`. Tools you already approved stay approved.
-
 
 ## Limitations
 - **Secret detection is patterns for seven well-known formats** (gitleaks' rules). Each string is scanned on its own, so a secret split across two strings or two messages is missed, and so are formats not on the list.
