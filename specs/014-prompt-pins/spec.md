@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Ready |
+| Status | Done |
 | Traces to | FR-048, FR-021, FR-033; threats T-02, AR-8; DESIGN.md §5.16, decision 56 |
 | Milestone | M4 |
 | Depends on | Spec 003 (pinning), spec 004 (analyzers), spec 005 (`tools` CLI) |
