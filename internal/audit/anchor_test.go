@@ -2,6 +2,7 @@ package audit
 
 import (
 	"errors"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -35,4 +36,21 @@ func TestHead(t *testing.T) {
 	if got := string(a.Line()); got != `{"at":"2026-12-05T01:02:03Z","head":"`+head+`","records":3,"stream":"fs/20261205T010203Z-42.jsonl"}` {
 		t.Errorf("line %s", got)
 	}
+}
+
+// Verifies: FR-026 (a record longer than 16 MiB is refused as broken, not read whole)
+func TestHugeRecord(t *testing.T) {
+	var broken *ErrBroken
+	if _, err := Verify(io.MultiReader(strings.NewReader(`{"x":"`), io.LimitReader(zeros{}, 17<<20))); !errors.As(err, &broken) {
+		t.Errorf("err %v", err)
+	}
+}
+
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = '0'
+	}
+	return len(p), nil
 }

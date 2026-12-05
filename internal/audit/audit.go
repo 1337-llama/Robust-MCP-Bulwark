@@ -263,21 +263,31 @@ func Verify(r io.Reader) (int, error) {
 // returns how many verified and the last one's hash. Only newline-terminated
 // lines count: a final line without one is a record still being written and
 // is ignored (spec 013 AC-2), so Verify and Head agree on the count.
+const maxRecord = 16 << 20
+
 func walk(r io.Reader, limit int) (int, string, error) {
 	br := bufio.NewReaderSize(r, 64<<10)
 	prev, n := Genesis, 0
 	for limit == 0 || n < limit {
-		line, err := br.ReadBytes('\n')
-		if err == io.EOF {
-			break // nothing, or a partial last line
-		}
-		if err != nil {
-			return n, prev, err
+		var line []byte
+		for { // ReadSlice in chunks, so a huge line is refused before it is all in memory
+			chunk, err := br.ReadSlice('\n')
+			line = append(line, chunk...)
+			if len(line) > maxRecord+1 {
+				return n, prev, &ErrBroken{n + 1, "record longer than 16 MiB"}
+			}
+			if err == bufio.ErrBufferFull {
+				continue
+			}
+			if err == io.EOF {
+				return n, prev, nil // nothing, or a partial last line
+			}
+			if err != nil {
+				return n, prev, err
+			}
+			break
 		}
 		line = line[:len(line)-1]
-		if len(line) > 16<<20 {
-			return n, prev, &ErrBroken{n + 1, "record longer than 16 MiB"}
-		}
 		n++
 		var rec Record
 		if err := json.Unmarshal(line, &rec); err != nil {
