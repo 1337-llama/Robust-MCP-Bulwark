@@ -319,13 +319,46 @@ func (r *router) endPart(p *part) {
 	}
 	r.flightMu.Unlock()
 	if all && !gone {
-		r.toClient(jsonrpc.Serialize(&jsonrpc.Value{Kind: jsonrpc.Object, Members: []jsonrpc.Member{
-			{Name: "jsonrpc", Value: str("2.0")}, {Name: "id", Value: l.client},
-			{Name: "result", Value: &jsonrpc.Value{Kind: jsonrpc.Object, Members: []jsonrpc.Member{
-				{Name: "resultType", Value: str("complete")},
-				{Name: "_meta", Value: &jsonrpc.Value{Kind: jsonrpc.Object, Members: []jsonrpc.Member{{Name: subID, Value: l.client}}}},
-			}}},
-		}}))
+		r.toClient(listenResult(l))
+	}
+}
+
+// listenResult is the client's subscriptions/listen result, which ends it.
+func listenResult(l *listen) []byte {
+	return jsonrpc.Serialize(&jsonrpc.Value{Kind: jsonrpc.Object, Members: []jsonrpc.Member{
+		{Name: "jsonrpc", Value: str("2.0")}, {Name: "id", Value: l.client},
+		{Name: "result", Value: &jsonrpc.Value{Kind: jsonrpc.Object, Members: []jsonrpc.Member{
+			{Name: "resultType", Value: str("complete")},
+			{Name: "_meta", Value: &jsonrpc.Value{Kind: jsonrpc.Object, Members: []jsonrpc.Member{{Name: subID, Value: l.client}}}},
+		}}},
+	}})
+}
+
+// endListen ends the whole client listen when p's HTTP stream closed after
+// its acknowledgment (spec 012 AC-12, decision 62): every other open part is
+// cancelled, and the client gets the listen result, so it knows to listen again.
+func (r *router) endListen(p *part) {
+	l := p.l
+	r.flightMu.Lock()
+	gone := r.listens[key(l.client)] != l
+	delete(r.listens, key(l.client))
+	r.flightMu.Unlock()
+	for _, x := range l.parts {
+		l.mu.Lock()
+		ended := x.ended
+		x.ended = true
+		l.mu.Unlock()
+		r.flightMu.Lock()
+		delete(r.parts, x.c.id+" "+x.up)
+		r.flightMu.Unlock()
+		if ended || x == p {
+			continue
+		}
+		x.c.take(x.up)
+		x.c.write([]byte(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":` + x.up + `}}`))
+	}
+	if !gone {
+		r.toClient(listenResult(l))
 	}
 }
 

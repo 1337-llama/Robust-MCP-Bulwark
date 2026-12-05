@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Ready |
+| Status | Done |
 | Traces to | FR-040, FR-002, NFR-007, NFR-013, NFR-014; threats T-21, T-22, T-25; DESIGN.md §5.14, decision 48, ADR-0005 |
 | Milestone | M4 |
 | Depends on | Spec 009 (`bulwark serve`), specs 002–008 (the per-server pipeline, unchanged) |

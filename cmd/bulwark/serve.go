@@ -173,7 +173,7 @@ func serve(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			errs = &masked{w: errs, secret: []byte(tokens[id])} // spec 012 AC-14
 			srv.Options.Transport = httpTransport(cfg, id, tokens[id], srv.Audit)
 		}
-		ups = append(ups, aggregate.Upstream{ID: id, Run: func(ctx context.Context, in io.Reader, out io.Writer) (int, error) {
+		ups = append(ups, aggregate.Upstream{ID: id, HTTP: s.URL != "", Run: func(ctx context.Context, in io.Reader, out io.Writer) (int, error) {
 			code, err := proxy.Run(ctx, srv.Options, argv, in, out, errs)
 			if err != nil {
 				srv.Audit.Write(audit.Record{Event: "stop", ServerID: id, Reason: "internal_error"})

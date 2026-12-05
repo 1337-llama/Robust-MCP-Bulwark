@@ -17,6 +17,6 @@ Each spec is one vertical slice of v0.1 or v0.2, traced to requirements in [DESI
 | [009](009-aggregation/spec.md) | Multi-server aggregation (`bulwark serve`) | M4 | Done |
 | [010](010-taint/spec.md) | Session taint tracking | M4 | Done |
 | [011](011-broker/spec.md) | Approval broker | M4 | Done |
-| [012](012-http/spec.md) | Streamable HTTP upstreams | M4 | Ready |
+| [012](012-http/spec.md) | Streamable HTTP upstreams | M4 | Done |
 | [013](013-anchors/spec.md) | Audit anchors | M4 | Ready |
 | [014](014-prompt-pins/spec.md) | Prompt and resource-template pinning | M4 | Ready |

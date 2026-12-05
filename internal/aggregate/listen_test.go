@@ -215,3 +215,27 @@ func TestListenCancelClose(t *testing.T) {
 		t.Errorf("close: %v", m)
 	}
 }
+
+// Verifies: FR-040 (spec 012 AC-12, decision 62: an HTTP part whose stream closed after
+// its acknowledgment ends the whole client listen: the stdio part next to it is
+// cancelled, and the client gets the listen result)
+func TestListenHTTPPartDropped(t *testing.T) {
+	a := newListenServer("a", `{"tools":{"listChanged":true}}`, nil, echoAck)
+	h := newListenServer("h", `{"tools":{"listChanged":true}}`, nil, echoAck)
+	hu := h.upstream()
+	hu.HTTP = true
+	c := open(t, Options{Upstreams: []Upstream{a.upstream(), hu}})
+	defer c.close()
+	c.send(listenReq("3", `{"toolsListChanged":true}`))
+	ua := recv(t, a.listens)["id"].(string)
+	recv(t, h.listens)
+	c.next() // the acknowledgment
+	h.emit <- `{"jsonrpc":"2.0","id":{{sub}},"error":{"code":-32603,"message":"upstream HTTP listen stream closed"}}`
+	if got := recv(t, a.cancels); got != ua {
+		t.Errorf("a cancel %s, want %s", got, ua)
+	}
+	m := c.next()
+	if m["id"] != float64(3) || m["result"].(map[string]any)["_meta"].(map[string]any)["io.modelcontextprotocol/subscriptionId"] != float64(3) {
+		t.Errorf("client got %v", m)
+	}
+}

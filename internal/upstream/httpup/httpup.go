@@ -27,6 +27,10 @@ type Config struct {
 	Now                            func() time.Time
 }
 
+// ListenClosed is the error message for a listen stream that closed after its
+// acknowledgment; the router ends the whole client listen on it (AC-12, decision 62).
+const ListenClosed = "upstream HTTP listen stream closed"
+
 var (
 	errCancelled      = errors.New("cancelled by the client")
 	errIdleTimeout    = errors.New("idle")
@@ -237,8 +241,11 @@ func post(ctx context.Context, cancelWith context.CancelCauseFunc, client *http.
 		timedOut("idle")
 	case cause == errRequestTimeout:
 		timedOut("request")
-	case listen && acked && f.event == "http.status": // AC-12: only after the acknowledgment
-		fail(jsonrpc.CodeInternal, "upstream HTTP listen stream closed", "http.listen_closed", map[string]any{"status": resp.StatusCode})
+	case listen && acked: // AC-12: closed or failed after the acknowledgment ends the whole client listen
+		if f.event != "http.status" { // a limit or a broken stream keeps its own record too
+			audit(f.event, f.detail)
+		}
+		fail(jsonrpc.CodeInternal, ListenClosed, "http.listen_closed", map[string]any{"status": resp.StatusCode})
 	default:
 		s.end(f)
 	}

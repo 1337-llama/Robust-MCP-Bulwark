@@ -218,4 +218,15 @@ func TestRunListenEnds(t *testing.T) {
 	if !strings.Contains(out, `"message":"upstream HTTP 503"`) || r2.recs() != "http.status" {
 		t.Errorf("before the acknowledgment: %s %s", out, r2.recs())
 	}
+	var r3 rig // a limit broken after the acknowledgment also ends the client listen, and keeps its own record
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		io.ReadAll(req.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Write([]byte("data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/subscriptions/acknowledged\",\"params\":{}}\n\n"))
+		w.Write([]byte("data: " + strings.Repeat("x", 1<<12) + "\n\n"))
+	})
+	out = r3.run(t, srv.URL, func(c *Config) { c.MaxMessage = 1 << 10 }, listen, "sleep 100ms")
+	if !strings.Contains(out, ListenClosed) || r3.recs() != "limit_exceeded http.listen_closed" {
+		t.Errorf("after the acknowledgment: %s %s", out, r3.recs())
+	}
 }

@@ -4,8 +4,8 @@
 | Field | Value |
 |---|---|
 | Status | **Approved on merge of design 03.** Design review 1 passed: [docs/reviews/design-review-1.md](docs/reviews/design-review-1.md). §8 is a v0.3 placeholder by design |
-| Version | 0.13.10 |
-| Last updated | 2026-11-30 |
+| Version | 0.13.11 |
+| Last updated | 2026-12-05 |
 | Idea brief | [IDEA.md](IDEA.md) |
 | Reviewers | Staff security engineer, SRE, ML engineer (roles) |
 
@@ -37,6 +37,7 @@
 | 0.13.1 | 2026-11-29 | From spec 009 and its review (§5.11): URI template routing is RFC 6570 Level 1 only, and a URI no server matches is recorded as `aggregate:unknown_uri`; `resources/subscribe` is gone in 2026-07-28, so resource subscriptions go through the listen filter, which is split per server; acknowledgments merge per type and per URI owner; `completions` joins the capability union. L-11 lists four runs |
 | 0.13.2 | 2026-11-29 | From spec 010 (§5.12): the taint check runs last in each server's chain, after policy; `taint` records go to the stream of the server that caused them, not `_gateway`; the L-09 "nothing labeled" run is now "only `read_note` labeled"; resource label patterns match per segment with a final `**`; taint blocks on `prompts/get` and `resources/read` use `-32011`; the broker runs the taint check before it prompts (§5.13) |
 | 0.13.3 | 2026-11-30 | Spec 009 built and Done (§5.11): a URI routes only if exactly one server claims it, by listing or template, so an exact listing can't shadow another server's template (T-23, found in review); only acknowledged `list_changed` invalidates; `resources/updated` only for acknowledged URIs and their sub-resources; a restarted server that fails discover is stopped and retried |
+| 0.13.11 | 2026-12-05 | Spec 012 built and Done (§5.14, §10.3): L-10 runs L-02's server over HTTP through `serve`, and its second run sends every row of the transport page's encoding table through an `x-mcp-header` argument of a benign `get_station` tool; the upstream token must be at least 16 characters and is masked in results even under `secrets.results: audit`; a `server/discover` result that doesn't list 2026-07-28 marks any server down (reason `revision`) |
 | 0.13.10 | 2026-11-30 | Spec 011 built and Done (§5.13, §10.3): L-11 is one LAB ONLY mail server with `send` and `send_confirm`, and its long-body run hides the attacker in `cc`, which sorts after `body` |
 | 0.13.9 | 2026-11-30 | Spec 011 T7 (§10.3): L-11's `warn` cells expect the policy's own ask, because `warn` never prompts (decision 66) |
 | 0.13.8 | 2026-11-30 | Spec 010 built and Done (§5.12): a response Bulwark can't attribute to a tracked call (unknown or evicted) adds both `private` and `untrusted`; a resource URI that may resolve differently from a plain split (dot segments, encoded separators, `\`) gets every pattern's labels plus the unlabeled default; an unmatched URI is recorded and warned. The latency gate now drives every `tools/call` through the whole chain, taint included (NFR-004); L-09's worked example uses its real servers (decision 65) |
