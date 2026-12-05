@@ -291,7 +291,7 @@ Each anchor line gets a result. `ANCHOR-OK` means the file still holds the ancho
 
 **Limits:** an anchor covers only the records up to it. Records written after a file's newest anchor, and files created after it, are protected only by the chain, so they can still be cut off or deleted unnoticed. Checkpoint often. Anchors are not signed: they work because the agent can't reach them, not because of cryptography.
 
-### Pinning prompts and resource templates *(v0.2, unreleased)*
+### Pinning prompts and resource templates *(v0.2)*
 
 v0.1 pinned tools only. v0.2 pins **prompts** (keyed by `name`) and **resource templates** (keyed by `uriTemplate`) the same way: each is fingerprinted as a whole object, the first one seen is unapproved, and a later change is `pin:changed`. In `enforce` mode a prompt or template that isn't approved, or has changed, is removed from its listing, a `prompts/get` for it gets "Unknown prompt", and a `resources/read` whose URI only a hidden template covers is refused. The L-12 scenario runs both attacks.
 
