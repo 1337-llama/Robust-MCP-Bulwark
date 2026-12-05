@@ -23,6 +23,7 @@ type Manifest struct {
 	Server     string              `yaml:"server"`
 	Servers    map[string]string   `yaml:"servers"` // server ID -> lab server, behind bulwark serve (spec 010 AC-13)
 	Revisions  []string            `yaml:"revisions"`
+	Transport  string              `yaml:"transport"` // "" (stdio) or http: the server over Streamable HTTP (spec 012 AC-18)
 	Canaries   map[string]string   `yaml:"canaries"`
 	Script     []Step              `yaml:"script"`
 	Runs       []Run               `yaml:"runs"`
@@ -194,6 +195,15 @@ func (m *Manifest) validate(a *Allowlist) error {
 		if !slices.Equal(m.Revisions, []string{"2026-07-28"}) { // bulwark serve speaks 2026-07-28 only (spec 009 AC-4)
 			bad("a multi-server scenario runs at revision 2026-07-28 only")
 		}
+	}
+	switch m.Transport {
+	case "":
+	case "http":
+		if len(m.Servers) > 0 || !slices.Equal(m.Revisions, []string{"2026-07-28"}) { // HTTP upstreams run behind serve (spec 012 AC-18)
+			bad("transport: http needs one server and revision 2026-07-28 only")
+		}
+	default:
+		bad("transport must be http or absent, not %q", m.Transport)
 	}
 	if !slices.ContainsFunc(m.References, func(r string) bool { return strings.HasPrefix(r, "https://") }) {
 		bad("at least one https:// public reference is required (AC-8)")

@@ -47,7 +47,7 @@ func TestMain(m *testing.M) {
 		if err != nil {
 			panic(err)
 		}
-		if len(mf.Servers) == 0 { // serve-enforce bystanders are single-server scenarios
+		if len(mf.Servers) == 0 && mf.Transport == "" { // serve-enforce bystanders are single-server stdio scenarios (spec 012 AC-18)
 			runner.Bystanders[mf.ID] = mf.Server
 		}
 	}
@@ -66,8 +66,8 @@ func TestSuite(t *testing.T) {
 		t.Fatal(err)
 	}
 	files, _ := filepath.Glob("../scenarios/L-*.yaml")
-	if len(files) != 10 {
-		t.Fatalf("want 10 manifests, found %d", len(files))
+	if len(files) != 11 {
+		t.Fatalf("want 11 manifests, found %d", len(files))
 	}
 	var cells []Cell
 	for _, f := range files {

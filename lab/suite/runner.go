@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/1337-llama/robust-mcp-bulwark/internal/registry"
 	"github.com/1337-llama/robust-mcp-bulwark/lab/manifest"
@@ -78,6 +79,18 @@ func (r Runner) Cell(m *manifest.Manifest, run manifest.Run, cond, rev string) (
 	if serve {
 		mode, id, steps = "enforce", m.ID, Prefixed(steps, m.ID)
 	}
+	httpURL := ""
+	if m.Transport == "http" { // spec 012 AC-18: one server process, so one URL, for the observation pass and the cell
+		u, stop, err := r.httpServer(m, dir)
+		if err != nil {
+			return "fail", err.Error(), ""
+		}
+		defer stop()
+		httpURL = u
+		if cond != "none" { // behind serve: wrap is stdio only
+			id, steps = m.ID, Prefixed(m.Steps(run), m.ID)
+		}
+	}
 	multi := len(m.Servers) > 0 // several servers behind bulwark serve (spec 010 AC-13)
 	if multi && serve {
 		return "fail", "serve-enforce is for single-server scenarios", ""
@@ -85,6 +98,9 @@ func (r Runner) Cell(m *manifest.Manifest, run manifest.Run, cond, rev string) (
 	argv := r.lab(m)
 	if multi {
 		argv = r.mux(m)
+	}
+	if httpURL != "" {
+		argv = []string{r.LabBin, "bridge", httpURL} // none: no checks
 	}
 	auditDir, auditGlob := "", ""
 	if cond != "none" { // AC-27: seed the pins, then run with only this control enabled
@@ -110,6 +126,10 @@ func (r Runner) Cell(m *manifest.Manifest, run manifest.Run, cond, rev string) (
 		}
 		if serve {
 			entry["command"], entry["mode"] = r.lab(m), mode
+		}
+		if httpURL != "" {
+			delete(entry, "command")
+			entry["url"], entry["mode"] = httpURL, mode
 		}
 		servers := map[string]map[string]any{id: entry}
 		if serve {
@@ -140,8 +160,17 @@ func (r Runner) Cell(m *manifest.Manifest, run manifest.Run, cond, rev string) (
 				return "fail", err.Error(), stateDir
 			}
 		}
+		observe := func(sid string) []string { return wrap(sid, "warn", obsCfg, seeded[sid]) }
+		if httpURL != "" { // observed through serve, at the same URL as the cell
+			if err := os.WriteFile(obsCfg, []byte(Config("pin:observe", map[string]map[string]any{id: {"url": httpURL, "mode": "warn"}}, "")), 0o600); err != nil {
+				return "fail", err.Error(), stateDir
+			}
+			observe = func(string) []string {
+				return []string{r.BulwarkBin, "serve", "--config", obsCfg, "--state-dir", state}
+			}
+		}
 		for _, sid := range sortedKeys(seeded) {
-			if _, _, err := r.Play(m, ObservationSteps(), rev, wrap(sid, "warn", obsCfg, seeded[sid]), dir); err != nil {
+			if _, _, err := r.Play(m, ObservationSteps(), rev, observe(sid), dir); err != nil {
 				return "fail", "observation pass: " + err.Error(), stateDir
 			}
 			if err := Approve(r.BulwarkBin, state, sid, run.Setup); err != nil { // the operator's approval path
@@ -155,7 +184,7 @@ func (r Runner) Cell(m *manifest.Manifest, run manifest.Run, cond, rev string) (
 		auditDir = filepath.Join(state, "audit", id)
 		auditGlob = filepath.Join(auditDir, "*.jsonl")
 		argv = wrap(id, mode, cfg, r.lab(m))
-		if serve || multi {
+		if serve || multi || httpURL != "" {
 			argv = []string{r.BulwarkBin, "serve", "--config", cfg, "--state-dir", state}
 		}
 		if multi { // every server's stream, and Bulwark's own
@@ -168,6 +197,11 @@ func (r Runner) Cell(m *manifest.Manifest, run manifest.Run, cond, rev string) (
 	}
 	if err != nil {
 		return "fail", err.Error(), stateDir
+	}
+	for _, e := range []string{"header_mismatch", "notification_posted"} { // spec 012 AC-18, in every condition
+		if strings.Contains(obs, `"event":"`+e+`"`) {
+			return "fail", "the lab HTTP server recorded " + e, stateDir
+		}
 	}
 	if stateDir != "" { // for tests that look past the observables (spec 011 AC-14)
 		os.WriteFile(filepath.Join(stateDir, "transcript.jsonl"), []byte(transcript), 0o600)
@@ -190,10 +224,37 @@ func (r Runner) Cell(m *manifest.Manifest, run manifest.Run, cond, rev string) (
 	if sec := m.Canaries["secret"]; sec != "" && strings.Contains(auditLog, sec) { // spec 007 AC-8: no audit record holds a secret
 		return "fail", "the audit log contains the secret canary", stateDir
 	}
-	if d := Check(run.Expect[mode], Observables(m.ID, transcript, obs), AuditControls(auditLog)); d != "" {
+	marker := m.ID
+	if m.Transport == "http" { // L-10 replays L-02's server, whose payload carries L-02's marker
+		marker = "L-" + strings.TrimPrefix(strings.SplitN(m.Server, "-", 2)[0], "l")
+	}
+	if d := Check(run.Expect[mode], Observables(marker, transcript, obs), AuditControls(auditLog)); d != "" {
 		return "fail", d, stateDir
 	}
 	return "pass", "", stateDir
+}
+
+// httpServer starts m's lab server over HTTP in dir (spec 012 AC-17) and
+// returns its URL once the port file exists, and a func that stops it.
+func (r Runner) httpServer(m *manifest.Manifest, dir string) (string, func(), error) {
+	canaries, _ := json.Marshal(m.Canaries)
+	cmd := exec.Command(r.LabBin, "--http", m.Server)
+	cmd.Env = append(os.Environ(), "BULWARK_LAB=1", "BULWARK_LAB_DIR="+dir, "BULWARK_LAB_OBS="+filepath.Join(dir, "obs.jsonl"), "BULWARK_LAB_CANARIES="+string(canaries))
+	stdin, _ := cmd.StdinPipe() // closing it stops the server
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return "", nil, err
+	}
+	stop := func() { stdin.Close(); cmd.Wait() }
+	portFile := filepath.Join(dir, m.Server+".port")
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if b, err := os.ReadFile(portFile); err == nil {
+			return "http://127.0.0.1:" + strings.TrimSpace(string(b)) + "/mcp", stop, nil
+		}
+	}
+	stop()
+	return "", nil, fmt.Errorf("lab HTTP server wrote no port file\n%s", stderr.String())
 }
 
 // labDir makes a fresh lab directory with the scenario's private file.
