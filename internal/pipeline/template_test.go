@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/registry"
 )
 
 func templates(ts ...string) string {
@@ -110,5 +111,38 @@ func TestTemplateRecheckMethodNotFound(t *testing.T) {
 	p.MarkStaleFor("notifications/resources/list_changed")
 	if r := readAt(t, p, "2025-11-25", "notes://1"); r.Verdict != Forward || len(r.Controls) != 0 || strings.Join(srv.got, ",") != "resources/templates/list" {
 		t.Fatalf("read: %v %v %v", r.Verdict, r.Controls, srv.got)
+	}
+}
+
+// Verifies: FR-048 (spec 014 AC-7, AC-8: the template view goes stale only on
+// notifications/resources/list_changed, and a read re-checks it first; an
+// approval that reveals a hidden template sends notifications/resources/list_changed)
+func TestTemplateView(t *testing.T) {
+	p, _ := newPins(t)
+	p.MaxAge, p.MinAge = time.Hour, time.Hour
+	runKind(t, p, "learn", "resources/templates/list", templates("notes://{id}"), ServerToClient)
+	runKind(t, p, "enforce", "initialize", `{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-11-25","capabilities":{"resources":{"listChanged":true}}}}`, ServerToClient)
+	runKind(t, p, "enforce", "resources/templates/list", templates("notes://{id}"), ServerToClient)
+	listing := templates("notes://{id}", "notes://{id}/raw")
+	srv := &promptServer{result: strings.TrimSuffix(strings.TrimPrefix(listing, `{"jsonrpc":"2.0","id":1,"result":`), "}")}
+	p.Attach(srv)
+	p.MarkStaleFor("notifications/prompts/list_changed")
+	if r := readAt(t, p, "2025-11-25", "notes://1/raw"); r.Verdict != Forward || len(srv.got) != 0 {
+		t.Fatalf("a prompts list_changed must not re-check templates: %v %v", r.Verdict, srv.got)
+	}
+	p.MarkStaleFor("notifications/resources/list_changed")
+	if r := readAt(t, p, "2025-11-25", "notes://1/raw"); r.Verdict != Block || strings.Join(r.Controls, ",") != "pin:unapproved" || strings.Join(srv.got, ",") != "resources/templates/list" {
+		t.Fatalf("re-check on its own list_changed: %v %v %v", r.Verdict, r.Controls, srv.got)
+	}
+
+	p.mode, p.revision = "enforce", "2025-11-25"
+	v, _ := jsonrpc.ParseValue([]byte(srv.result), 16)
+	fp := registry.Whole(v.Get("resourceTemplates").Elems[1])
+	p.Store.Update(func(f *registry.File) error {
+		f.ResourceTemplates["notes://{id}/raw"] = &registry.Pin{Fingerprint: fp, Status: "approved"}
+		return nil
+	})
+	if lines := p.revealed(); len(lines) != 1 || string(lines[0]) != `{"jsonrpc":"2.0","method":"notifications/resources/list_changed"}` {
+		t.Fatalf("revealed: %q", lines)
 	}
 }

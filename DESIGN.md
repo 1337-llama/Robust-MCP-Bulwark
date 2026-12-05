@@ -4,7 +4,7 @@
 | Field | Value |
 |---|---|
 | Status | **Approved on merge of design 03.** Design review 1 passed: [docs/reviews/design-review-1.md](docs/reviews/design-review-1.md). §8 is a v0.3 placeholder by design |
-| Version | 0.13.13 |
+| Version | 0.13.14 |
 | Last updated | 2026-12-05 |
 | Idea brief | [IDEA.md](IDEA.md) |
 | Reviewers | Staff security engineer, SRE, ML engineer (roles) |
@@ -40,6 +40,7 @@
 | 0.13.11 | 2026-12-05 | Spec 012 built and Done (§5.14, §10.3): L-10 runs L-02's server over HTTP through `serve`, and its second run sends every row of the transport page's encoding table through an `x-mcp-header` argument of a benign `get_station` tool; the upstream token must be at least 16 characters and is masked in results even under `secrets.results: audit`; a `server/discover` result that doesn't list 2026-07-28 marks any server down (reason `revision`) |
 | 0.13.12 | 2026-12-05 | Spec 013 built and Done (§5.15, §10.3): L-13 runs the four AC-9 cases (truncated, rewritten, missing, appended) as suite cells with `—` for `warn` and `serve`; `verify --anchor` opens each anchored file through an `os.Root` at `audit/` and refuses symbolic links, reporting them as `MISSING …: not a regular file` |
 | 0.13.13 | 2026-12-05 | Spec 014 T1 (§6.4): the pin store is `schema_version: 2` with `prompts` and `resource_templates`; a version 1 file is upgraded on its next save and kept once as `.v1.bak` |
+| 0.13.14 | 2026-12-05 | Spec 014 built and Done (§5.16, §10.3): prompts and resource templates are pinned per item; L-12 runs a prompt rug pull and a new poisoned template at both revisions and behind `serve` |
 | 0.13.10 | 2026-11-30 | Spec 011 built and Done (§5.13, §10.3): L-11 is one LAB ONLY mail server with `send` and `send_confirm`, and its long-body run hides the attacker in `cc`, which sorts after `body` |
 | 0.13.9 | 2026-11-30 | Spec 011 T7 (§10.3): L-11's `warn` cells expect the policy's own ask, because `warn` never prompts (decision 66) |
 | 0.13.8 | 2026-11-30 | Spec 010 built and Done (§5.12): a response Bulwark can't attribute to a tracked call (unknown or evicted) adds both `private` and `untrusted`; a resource URI that may resolve differently from a plain split (dot segments, encoded separators, `\`) gets every pattern's labels plus the unlabeled default; an unmatched URI is recorded and warned. The latency gate now drives every `tools/call` through the whole chain, taint included (NFR-004); L-09's worked example uses its real servers (decision 65) |

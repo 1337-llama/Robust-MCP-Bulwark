@@ -399,3 +399,25 @@ func TestToolsPromptsAndTemplates(t *testing.T) {
 		t.Fatalf("--all store: %+v %+v", p.Tools, p.ResourceTemplates)
 	}
 }
+
+// Verifies: FR-048 (spec 014 AC-12: the README documents prompt and template
+// pinning, the new flags, analyzed-only resources, the one-way upgrade and
+// that everything is hidden in enforce until approved)
+func TestReadmePromptPins(t *testing.T) {
+	b, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"### Pinning prompts and resource templates",
+		"--prompt summarize", "--resource-template 'notes://{id}'",
+		"Concrete resources are analyzed only, not pinned",
+		"The pin store upgrade is one-way", "v0.1 refuses a version 2 file",
+		"a server in `enforce` has no approved prompts or templates",
+		"| L-12 Prompt rug pull",
+	} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("README lacks %q", want)
+		}
+	}
+}
