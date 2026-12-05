@@ -37,22 +37,33 @@ func checkpoint(args []string, stdout, stderr io.Writer) int {
 	code := 0
 	for _, f := range files {
 		stream := filepath.Base(filepath.Dir(f)) + "/" + filepath.Base(f)
-		syncFile(f) // AC-2: an anchored record can't be lost in a crash afterwards
-		fh, err := os.Open(f)
-		if err != nil {
+		bad := func(err error) {
 			fmt.Fprintf(stderr, "BROKEN %s: %s\n", termsafe.String(stream), termsafe.String(err.Error()))
 			code = 3
+		}
+		info, err := os.Stat(f)
+		if err != nil {
+			bad(err)
 			continue
 		}
-		n, head, err := audit.Head(fh)
+		// AC-2: sync, then read only what the sync covered; a record a running
+		// gateway appends meanwhile is cut, and a cut last line is never anchored.
+		if err := syncFile(f); err != nil {
+			bad(fmt.Errorf("sync: %w", err))
+			continue
+		}
+		fh, err := os.Open(f)
+		if err != nil {
+			bad(err)
+			continue
+		}
+		n, head, err := audit.Head(io.LimitReader(fh, info.Size()))
 		fh.Close()
-		var broken *audit.ErrBroken
-		switch {
-		case err != nil && n == 0 && !errors.As(err, &broken):
-			continue // an empty file: nothing to anchor (AC-3)
-		case err != nil:
-			fmt.Fprintf(stderr, "BROKEN %s: %s\n", termsafe.String(stream), termsafe.String(err.Error()))
-			code = 3
+		if errors.Is(err, audit.ErrEmpty) {
+			continue // nothing to anchor (AC-3)
+		}
+		if err != nil {
+			bad(err)
 			continue
 		}
 		a := audit.Anchor{At: time.Now().UTC().Format(time.RFC3339), Head: head, Records: n, Stream: stream}
@@ -63,15 +74,22 @@ func checkpoint(args []string, stdout, stderr io.Writer) int {
 
 // syncFile flushes a file, and on Unix its directory, to disk. It opens the
 // file for appending and writes nothing, which works on every supported OS.
-func syncFile(path string) {
-	if f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0); err == nil {
-		f.Sync()
-		f.Close()
+func syncFile(path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		return err
 	}
-	if runtime.GOOS != "windows" { // Windows can't open a directory to sync it
-		if d, err := os.Open(filepath.Dir(path)); err == nil {
-			d.Sync()
-			d.Close()
-		}
+	err = f.Sync()
+	if cerr := f.Close(); err == nil {
+		err = cerr
 	}
+	if err != nil || runtime.GOOS == "windows" { // Windows can't open a directory to sync it
+		return err
+	}
+	d, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }

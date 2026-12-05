@@ -33,7 +33,7 @@ func auditState(t *testing.T, n int, ids ...string) (string, map[string]string) 
 }
 
 // Verifies: FR-047 (spec 013 AC-1 to AC-3: one RFC 8785 line per file in path order,
-// --server-id, a partial last line ignored, a broken file reported and skipped, an
+// --server-id, a partial last line ignored, a failed sync reported, a broken file reported and skipped, an
 // empty file skipped, no files exit 1)
 func TestCheckpoint(t *testing.T) {
 	state, files := auditState(t, 3, "a", "b")
@@ -73,6 +73,13 @@ func TestCheckpoint(t *testing.T) {
 	}
 	if code, _, errs := bulwark(t, "", "audit", "checkpoint", "--state-dir", t.TempDir()); code != 1 || !strings.HasPrefix(errs, "bulwark: ") {
 		t.Errorf("no files: exit %d, %q", code, errs)
+	}
+	if os.Geteuid() != 0 { // root can open a read-only file for writing, so the sync can't fail
+		os.Chmod(files["a"], 0o400)
+		defer os.Chmod(files["a"], 0o600)
+		if code, out, errs := bulwark(t, "", "audit", "checkpoint", "--state-dir", state, "--server-id", "a"); code != 3 || out != "" || !strings.Contains(errs, ": sync: ") {
+			t.Errorf("a failed sync must be reported: exit %d, %q, %q", code, out, errs)
+		}
 	}
 }
 
