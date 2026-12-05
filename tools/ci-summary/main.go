@@ -49,11 +49,13 @@ func render(w io.Writer, cells []cell) {
 	fmt.Fprintln(w, "|---|---|---|---|---|---|---|")
 	for _, k := range keys {
 		r := rows[k]
-		serve := r["serve-enforce"]
-		if serve == "" {
-			serve = "—" // serve speaks 2026-07-28 only
+		cell := func(cond string) string {
+			if v, ok := r[cond]; ok {
+				return v
+			}
+			return "—" // serve speaks 2026-07-28 only; L-13 has no warn
 		}
-		fmt.Fprintf(w, "| %s | `%s` | %s | %s | %s | %s | %s |\n", k.s, k.c, k.r, r["none"], r["warn"], r["enforce"], serve)
+		fmt.Fprintf(w, "| %s | `%s` | %s | %s | %s | %s | %s |\n", k.s, k.c, k.r, cell("none"), cell("warn"), cell("enforce"), cell("serve-enforce"))
 	}
 }
 
