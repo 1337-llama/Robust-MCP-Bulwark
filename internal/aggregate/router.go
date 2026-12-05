@@ -355,8 +355,8 @@ func (r *router) upstreamLoop(c *conn, out io.Reader) {
 			p := c.take(key(m.ID))
 			switch {
 			case p == nil: // late (timed out) or unknown: the client never asked for it
-			case p.listen != nil && c.up.HTTP:
-				r.endListen(p.listen) // spec 012 AC-12: the HTTP stream closed; a stdio server's own end keeps the per-part rule
+			case p.listen != nil && c.up.HTTP && p.listen.acknowledged():
+				r.endListen(p.listen) // spec 012 AC-12: the HTTP stream closed after its acknowledgment; before it, or on stdio, the per-part rule
 			case p.listen != nil:
 				r.endPart(p.listen)
 			case p.ch != nil:

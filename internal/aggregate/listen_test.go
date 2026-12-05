@@ -239,3 +239,29 @@ func TestListenHTTPPartDropped(t *testing.T) {
 		t.Errorf("client got %v", m)
 	}
 }
+
+// Verifies: FR-040 (spec 012 AC-12: an HTTP part that fails before its acknowledgment
+// only ends that part; the client still gets the stdio part's acknowledgment)
+func TestListenHTTPPartFailsEarly(t *testing.T) {
+	a := newListenServer("a", `{"tools":{"listChanged":true}}`, nil, echoAck)
+	h := fakeServer("h", func(method string, _ *jsonrpc.Value) string { // answers the listen with an error, no acknowledgment
+		if method == "server/discover" {
+			return `{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{"listChanged":true}},"ttlMs":0,"cacheScope":"public"}`
+		}
+		return ""
+	})
+	h.HTTP = true
+	c := open(t, Options{Upstreams: []Upstream{a.upstream(), h}})
+	defer c.close()
+	c.send(listenReq("4", `{"toolsListChanged":true}`))
+	recv(t, a.listens)
+	m := c.next()
+	if m["method"] != "notifications/subscriptions/acknowledged" {
+		t.Fatalf("client got %v, want the acknowledgment", m)
+	}
+	select {
+	case got := <-a.cancels:
+		t.Errorf("the stdio part was cancelled (%s)", got)
+	case <-time.After(200 * time.Millisecond):
+	}
+}

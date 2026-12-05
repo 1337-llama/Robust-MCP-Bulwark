@@ -46,7 +46,15 @@ type part struct {
 	uris  []string
 	ack   map[string]bool // what the server acknowledged: booleans and URIs
 	done  bool            // acknowledged, failed or timed out
+	acked bool            // the server acknowledged it
 	ended bool
+}
+
+// acknowledged reports whether the server acknowledged the part.
+func (p *part) acknowledged() bool {
+	p.l.mu.Lock()
+	defer p.l.mu.Unlock()
+	return p.acked
 }
 
 func (r *router) listen(m *jsonrpc.Message) {
@@ -156,7 +164,7 @@ func (r *router) partAcked(p *part, f *jsonrpc.Value) {
 	if p.done {
 		return
 	}
-	p.done = true
+	p.done, p.acked = true, true
 	for _, lc := range listChanged {
 		if v := f.Get(lc.filter); p.bools[lc.filter] && v != nil && v.Kind == jsonrpc.Bool && v.Bool {
 			p.ack[lc.filter] = true
