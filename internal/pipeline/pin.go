@@ -290,7 +290,7 @@ func (p *Pins) list(m *jsonrpc.Message, s *Session, f *registry.File, commandCha
 	}
 	if len(approvals) > 0 {
 		if err := p.Store.Update(func(f *registry.File) error {
-			f.SchemaVersion, f.ServerID, f.CommandDigest = 1, p.ServerID, p.CommandDigest
+			f.ServerID, f.CommandDigest = p.ServerID, p.CommandDigest
 			for _, a := range approvals {
 				a(f)
 			}
@@ -554,7 +554,7 @@ func (p *Pins) metadata(m *jsonrpc.Message, s *Session, f *registry.File, comman
 	if dec.Pin {
 		snap := json.RawMessage(jsonrpc.Serialize(result))
 		if err := p.Store.Update(func(f *registry.File) error {
-			f.SchemaVersion, f.ServerID, f.CommandDigest = 1, p.ServerID, p.CommandDigest
+			f.ServerID, f.CommandDigest = p.ServerID, p.CommandDigest
 			if f.Metadata == nil {
 				f.Metadata = &registry.Pin{ExcludeFields: []string{}, FindingsAtApproval: []registry.Finding{}}
 			}

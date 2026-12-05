@@ -559,9 +559,6 @@ func (e *toolsEnv) approveOne(name string, metadata, command bool, fp string) er
 // applyApproval recomputes the fingerprint from the observed snapshot and
 // requires recomputed = observed = reviewed before writing the pin (AC-9).
 func applyApproval(f *registry.File, o *registry.Observed, name string, metadata, command bool, fp string, now time.Time) (map[string]any, error) {
-	if f.SchemaVersion == 0 {
-		f.SchemaVersion = 1
-	}
 	if f.ServerID == "" {
 		f.ServerID = o.ServerID
 	}
@@ -674,9 +671,6 @@ func (e *toolsEnv) reject(name string, metadata bool) error {
 	}
 	var detail map[string]any
 	err := e.audited(func(f *registry.File) error {
-		if f.SchemaVersion == 0 {
-			f.SchemaVersion = 1
-		}
 		pin := f.Metadata
 		if !metadata {
 			if f.Tools == nil {
