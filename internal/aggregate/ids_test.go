@@ -138,6 +138,16 @@ func TestCancelRouting(t *testing.T) {
 	if m := c.call(req("2", "tools/call", `"name":"b__fast","arguments":{}`)); m["id"] != float64(2) {
 		t.Errorf("client got %v, want only the response to 2", m)
 	}
+	// Wait for a to see the cancel before closing: the router forwards it
+	// concurrently with b's call, so closing first could cut it off.
+	for seen := false; !seen; {
+		select {
+		case l := <-a.got:
+			seen = strings.Contains(l, "notifications/cancelled")
+		case <-deadline:
+			t.Fatal("a never got the cancel")
+		}
+	}
 	c.close()
 	a.mu.Lock()
 	defer a.mu.Unlock()

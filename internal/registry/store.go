@@ -171,10 +171,15 @@ func globEscape(s string) string {
 // Approve records the current definition as approved (learn mode and the CLI
 // only: AC-7). A rejected pin is never changed by learn mode.
 func Approve(f *File, name string, fingerprint string, snapshot any, findings []Finding, now time.Time) {
-	p := f.Tools[name]
+	ApproveIn(f.Tools, name, fingerprint, snapshot, findings, now)
+}
+
+// ApproveIn is Approve for the pins of any kind (spec 014).
+func ApproveIn(pins map[string]*Pin, name string, fingerprint string, snapshot any, findings []Finding, now time.Time) {
+	p := pins[name]
 	if p == nil {
 		p = &Pin{ExcludeFields: []string{}, FindingsAtApproval: []Finding{}}
-		f.Tools[name] = p
+		pins[name] = p
 	}
 	p.Fingerprint, p.Snapshot, p.Status = fingerprint, snapshot, "approved"
 	p.ApprovedAt = now.UTC().Format(time.RFC3339)
