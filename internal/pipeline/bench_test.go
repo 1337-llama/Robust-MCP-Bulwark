@@ -17,6 +17,7 @@ import (
 	"github.com/1337-llama/robust-mcp-bulwark/internal/aggregate"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/analyzers"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/audit"
+	"github.com/1337-llama/robust-mcp-bulwark/internal/broker"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/jsonrpc"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/mcprev"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/mrtr"
@@ -63,11 +64,13 @@ func process(chain Chain, w *audit.Writer, line []byte, s *Session) Result {
 	if m.Kind == jsonrpc.Request {
 		methods[string(jsonrpc.Serialize(m.ID))] = m.Method
 	}
-	s.Method = m.Method
+	c := *s // a copy per message, as the proxy runs it (only the revision is kept)
+	c.Method = m.Method
 	if m.Kind == jsonrpc.Response {
-		s.Method = methods[string(jsonrpc.Serialize(m.ID))]
+		c.Method = methods[string(jsonrpc.Serialize(m.ID))]
 	}
-	res := chain.Run(context.Background(), m, d, s)
+	res := chain.Run(context.Background(), m, d, &c)
+	s.Revision = c.Revision
 	if res.Msg != nil {
 		jsonrpc.Serialize(res.Msg.Root)
 	}
@@ -88,9 +91,9 @@ func writer(t testing.TB) *audit.Writer {
 // methods maps request ids to methods, as the proxy does (single goroutine here).
 var methods = map[string]string{}
 
-// newChain is the gateway chain with pinning (spec 003 AC-21), analyzers (spec 004 AC-22) and taint (spec 010 AC-14), its store
-// seeded by a learn pass over the corpus so enforce decides approved items.
-func newChain(t testing.TB) Chain {
+// newChain is the gateway chain with pinning (spec 003 AC-21), analyzers (spec 004 AC-22), taint (spec 010 AC-14) and
+// the broker (spec 011 AC-17), in newServer's order, its store seeded by a learn pass over the corpus so enforce decides approved items.
+func newChain(t testing.TB) (Chain, *broker.Broker) {
 	set, _ := analyzers.New(nil) // all four, cached (spec 004 AC-22)
 	pins := &Pins{Store: registry.Store{Path: filepath.Join(t.TempDir(), "pins.json")}, Now: time.Now, MaxAge: 300 * time.Second, MinAge: 30 * time.Second, Analyzers: set}
 	engine, err := policy.Load([]string{"../../examples/policies"}, true, 0) // spec 006 AC-21
@@ -100,9 +103,11 @@ func newChain(t testing.TB) Chain {
 	tset := &taint.Set{} // both labels set: read_file (a sink) takes the check and is blocked, tool_1 takes it and is forwarded (spec 010 AC-14)
 	tset.Add(taint.Private)
 	tset.Add(taint.Untrusted)
-	c := Chain{Revision{Conn: &mcprev.Conn{}}, &RateLimit{PerSecond: 1 << 30, Now: time.Now}, &MRTR{Table: &mrtr.Table{Now: time.Now}, Enforce: true},
-		pins, &Secrets{Requests: "deny", Results: "redact"}, Inspect{Analyzers: set}, &Policy{Engine: engine, Store: pins.Store, ServerID: "fs", Roles: map[string]map[string]string{"read_file": {"path": "fs_path"}, "tool_1": {"path": "fs_path"}}},
-		&Taint{Set: tset, Labels: taint.Labels{Tools: map[string][]string{"read_file": {taint.PrivateSource, taint.EgressSink}, "tool_1": {taint.PrivateSource}}}, Max: 1024, Event: func(string, *jsonrpc.Value, map[string]any) {}, Warn: func(string) {}}} // spec 010 AC-14: last, as in newServer
+	bk := broker.New(120*time.Second, time.Now)
+	c := Chain{Revision{Conn: &mcprev.Conn{}}, &RateLimit{PerSecond: 1 << 30, Now: time.Now}, &BrokerRetry{Broker: bk, ServerID: "fs"}, &MRTR{Table: &mrtr.Table{Now: time.Now}, Enforce: true},
+		pins, &Secrets{Requests: "deny", Results: "redact"}, Inspect{Analyzers: set}, &Policy{Engine: engine, Store: pins.Store, ServerID: "fs", Roles: map[string]map[string]string{"read_file": {"path": "fs_path"}, "tool_1": {"path": "fs_path"}}, Broker: bk},
+		&Taint{Set: tset, Labels: taint.Labels{Tools: map[string][]string{"read_file": {taint.PrivateSource, taint.EgressSink}, "tool_1": {taint.PrivateSource}}}, Max: 1024, Event: func(string, *jsonrpc.Value, map[string]any) {}, Warn: func(string) {}},
+		&BrokerPrompt{Broker: bk, ServerID: "fs", MAC: func([]byte) string { return "" }, Event: func(string, *jsonrpc.Value, map[string]any) {}}}
 	learn, w := &Session{Mode: "learn"}, writer(t)
 	for _, l := range corpus(t) {
 		process(c, w, l, learn)
@@ -110,11 +115,23 @@ func newChain(t testing.TB) Chain {
 	if f, _ := pins.Store.Load(); len(f.Tools) == 0 {
 		t.Fatal("the learn pass pinned nothing")
 	}
-	return c
+	return c, bk
+}
+
+// acceptedRetry is a tools/call retry with a fresh token the user accepted
+// (spec 011 AC-17): each token is good once, so every round mints its own.
+func acceptedRetry(t testing.TB, bk *broker.Broker) []byte {
+	args, err := jsonrpc.ParseValue([]byte(`{"path":"/workspace/b"}`), 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _ := bk.Mint("fs", "tool_1", args, []string{"bench"})
+	return []byte(`{"jsonrpc":"2.0","id":"ok","method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{}}},"name":"tool_1","arguments":{"path":"/workspace/b"},"inputResponses":{"bulwark.approve":{"action":"accept","content":{"approve":true}}},"requestState":"` + token + `"}}`)
 }
 
 func BenchmarkPipeline(b *testing.B) {
-	lines, chain, s, w := corpus(b), newChain(b), &Session{Mode: "enforce"}, writer(b)
+	lines, s, w := corpus(b), &Session{Mode: "enforce"}, writer(b)
+	chain, _ := newChain(b)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		process(chain, w, lines[i%len(lines)], s)
@@ -173,21 +190,23 @@ func quantile(samples []time.Duration, q int) time.Duration {
 	return samples[len(samples)*q/1000]
 }
 
-// Verifies: NFR-004 (spec 002 AC-31, spec 003 AC-21 with pinning, spec 004 AC-22 with analyzers, spec 006 AC-21 with policy, spec 007 AC-11 with secret scanning, spec 009 AC-19 with the router hop, spec 010 AC-14 with the taint check: p95 per message < 5 ms, in process, upstream excluded)
+// Verifies: NFR-004 (spec 002 AC-31, spec 003 AC-21 with pinning, spec 004 AC-22 with analyzers, spec 006 AC-21 with policy, spec 007 AC-11 with secret scanning, spec 009 AC-19 with the router hop, spec 010 AC-14 with the taint check, spec 011 AC-17 with the broker's token check on an accepted retry: p95 per message < 5 ms, in process, upstream excluded)
 func TestLatencyGate(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the NFR-004 gate measures production builds; CI runs it without -race")
 	}
-	lines, chain, s, w := corpus(t), newChain(t), &Session{Mode: "enforce"}, writer(t)
+	lines, s, w := corpus(t), &Session{Mode: "enforce"}, writer(t)
+	chain, bk := newChain(t)
 	var samples []time.Duration
 	missed := 0 // tools/call requests stopped before the taint check (the corpus must exercise the whole chain)
 	for round := 0; round < 50; round++ {
-		for _, l := range lines {
+		for _, l := range append(lines, acceptedRetry(t, bk)) {
 			t0 := time.Now()
 			res := process(chain, w, l, s)
 			samples = append(samples, time.Since(t0))
-			if bytes.Contains(l, []byte(`"method":"tools/call"`)) && !slices.Equal(res.Controls, []string{"taint:trifecta"}) && (res.Verdict != Forward || len(res.Controls) > 0) {
-				missed++ // neither blocked by taint (the last interceptor) nor forwarded by it
+			forwarded := res.Verdict == Forward || (res.Verdict == Modify && bytes.Contains(l, []byte(`"requestState"`))) // only an accepted retry is forwarded stripped, as Modify
+			if bytes.Contains(l, []byte(`"method":"tools/call"`)) && !slices.Equal(res.Controls, []string{"taint:trifecta"}) && (!forwarded || len(res.Controls) > 0) {
+				missed++ // neither blocked by taint nor forwarded past it
 			}
 		}
 	}

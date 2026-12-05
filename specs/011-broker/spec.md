@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Ready |
+| Status | Done |
 | Traces to | FR-043, FR-023, FR-035; threats T-12, T-24, AR-12; DESIGN.md §5.13, decision 54 |
 | Milestone | M4 |
 | Depends on | Spec 006 (policy `ask`, MRTR checks), spec 010 (the taint check, which runs before a prompt) |

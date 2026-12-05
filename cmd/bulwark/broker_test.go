@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/1337-llama/robust-mcp-bulwark/internal/config"
 	"github.com/1337-llama/robust-mcp-bulwark/internal/pipeline"
@@ -46,5 +49,30 @@ func TestBrokerWiring(t *testing.T) {
 	off, _ := config.Parse([]byte("version: 1\nbroker: {enabled: false}\n"))
 	if newBroker(off) != nil {
 		t.Error("broker.enabled: false still made a broker")
+	}
+}
+
+// Verifies: FR-043 (spec 011 AC-18: the README documents the prompt, the client it needs, one call per approval and AR-12, and its config example is valid)
+func TestReadmeBroker(t *testing.T) {
+	b, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"MCP Bulwark: a policy asks you to approve this call.", "**It needs a 2026-07-28 client with form elicitation.**", "**One approval covers one call with those exact arguments.**", "**A client that auto-accepts elicitations approves every `ask` (AR-12).**"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("README lacks %q", want)
+		}
+	}
+	_, rest, ok := strings.Cut(string(b), "<!-- broker-example: tested by cmd/bulwark/broker_test.go -->\n```yaml\n")
+	yaml, _, ok2 := strings.Cut(rest, "```")
+	if !ok || !ok2 {
+		t.Fatal("README broker example not found")
+	}
+	cfg, err := config.Parse([]byte(yaml))
+	if err != nil {
+		t.Fatalf("README config: %v", err)
+	}
+	if !*cfg.Broker.Enabled || cfg.Broker.ApprovalTTL.Duration != 120*time.Second {
+		t.Errorf("README broker example: %+v", cfg.Broker)
 	}
 }

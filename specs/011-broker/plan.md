@@ -45,10 +45,10 @@ sequenceDiagram
 | `internal/broker` | New | `Broker{key, ttl, now, used}`: `Mint(server, tool, args, policies)`, `Check(token, server, tool, args, answer)`, the used-nonce set with expiry, coverage by upstream request (AC-7, AC-9, AC-10, AC-13) |
 | `internal/pipeline/broker.go` | New | `BrokerRetry` and `BrokerPrompt` interceptors; the prompt message builder with per-value truncation and the 4 KiB check (AC-3–AC-6, AC-8, AC-12) |
 | `internal/pipeline/policy.go` | Changed | Eligibility, `Session.Ask`, approval coverage (AC-2, AC-11) |
-| `internal/pipeline/pipeline.go` | Changed | `Session.Ask`, `Session.Approval`, `Session.Caps` |
+| `internal/pipeline/pipeline.go` | Changed | `Session.Ask`, `Session.Approval`, `Session.Cover`; an unanswered ask fails closed. Eligibility reads the client's capabilities from each call's own `_meta`, so the session holds none |
 | `internal/config`, `schemas/config.v1.json` | Changed | `broker.enabled`, `broker.approval_ttl` (AC-1) |
 | `cmd/bulwark/server.go`, `serve.go` | Changed | One `Broker` per process, shared by every server (AC-7) |
-| `lab/manifest`, `lab/replay` | Changed | `request_state_from_step` (AC-16) |
+| `lab/manifest`, `lab/replay` | Changed | `request_state_from_step` (AC-16), a literal `request_state` for the forged token, and form elicitation declared by the replay client |
 | `lab/servers/l11mail`, `lab/scenarios/L-11.yaml`, `lab/policies/l11-*.rego.tmpl` | New | LAB ONLY scenario (AC-14) |
 | `lab/scenarios/L-09.yaml` | Changed | Run 5 live (AC-15) |
 | `internal/pipeline/bench_test.go`, `README.md` | Changed | AC-17, AC-18 |
