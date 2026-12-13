@@ -2,6 +2,8 @@ module github.com/1337-llama/robust-mcp-bulwark
 
 go 1.27
 
+toolchain go1.27.5
+
 tool (
 	github.com/rhysd/actionlint/cmd/actionlint
 	honnef.co/go/tools/cmd/staticcheck
